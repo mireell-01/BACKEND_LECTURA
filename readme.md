@@ -1,6 +1,6 @@
 # Backend de LectoAventura
 
-Estructura inicial con Node.js, TypeScript y NestJS, organizada como monolito modular con Clean Architecture. Incluye diez módulos del sistema, configuración de entorno, reglas básicas de imports y un endpoint de estado. Los módulos de negocio están preparados para desarrollar sus casos de uso.
+Backend con Node.js, TypeScript y NestJS, organizado como monolito modular con Clean Architecture. El primer módulo, Identidad y Acceso (`iam`), ya implementa cuentas adultas, autenticación, sesiones, consentimiento, perfiles infantiles y MFA sobre MariaDB. Los demás módulos conservan su estructura inicial; Escuela aporta consultas de identidad de solo lectura.
 
 ## Inicio local
 
@@ -8,11 +8,12 @@ Requiere Node.js 22.12 o superior y npm. Desde esta carpeta:
 
 ```powershell
 rtk proxy npm install
-Copy-Item .env.example .env
+rtk proxy npm run secrets:init
+rtk proxy npm run db:migrate
 rtk proxy npm run start:dev
 ```
 
-La configuración de ejemplo utiliza `127.0.0.1:3000`. El archivo `.env` es opcional para el primer arranque: existen valores locales predeterminados. Ajustar `.env` para cambiar host, puerto o configuración de MariaDB.
+La configuración de ejemplo utiliza `127.0.0.1:3000` y MariaDB en `127.0.0.1:3306`, base `bd_lectura`. MariaDB debe estar activo. `secrets:init` prepara `.env` y genera las claves locales necesarias sin sobrescribir secretos existentes; ajustar el archivo para cambiar conexión o puertos.
 
 Estado del proceso: `GET http://127.0.0.1:3000/api/v1/health`.
 
@@ -20,7 +21,7 @@ Estado del proceso: `GET http://127.0.0.1:3000/api/v1/health`.
 { "status": "ok", "service": "backend-lectura" }
 ```
 
-El endpoint comprueba que HTTP responde. La conexión a MariaDB y los endpoints de negocio se implementarán en la siguiente etapa. Las variables de base de datos apuntan a `bd_lectura` en `127.0.0.1:3306`.
+El endpoint comprueba que HTTP responde; el arranque también valida la conexión y la migración de sesiones. Los endpoints, ejemplos y pendientes de correo/exportación/eliminación están documentados en [docs/IAM.md](docs/IAM.md).
 
 ## Estructura principal
 
@@ -52,14 +53,19 @@ La distribución completa, las dependencias permitidas y las responsabilidades e
 
 ## Comandos
 
-| Comando              | Función                                       |
-| -------------------- | --------------------------------------------- |
-| `npm run start:dev`  | Servidor con recompilación automática         |
-| `npm run build`      | Compilar a dist                               |
-| `npm run start:prod` | Ejecutar la compilación                       |
-| `npm run typecheck`  | Verificar tipos sin compilar                  |
-| `npm run lint`       | Revisar TypeScript y restricciones de imports |
-| `npm run format`     | Aplicar formato                               |
-| `npm run check`      | Verificar tipos, lint y formato               |
+| Comando                         | Función                                                |
+| ------------------------------- | ------------------------------------------------------ |
+| `npm run start:dev`             | Servidor con recompilación automática                  |
+| `npm run build`                 | Compilar a dist                                        |
+| `npm run start:prod`            | Ejecutar la compilación                                |
+| `npm run typecheck`             | Verificar tipos sin compilar                           |
+| `npm run lint`                  | Revisar TypeScript y restricciones de imports          |
+| `npm run format`                | Aplicar formato                                        |
+| `npm run check`                 | Verificar tipos, lint y formato                        |
+| `npm run secrets:init`          | Preparar secretos locales en .env                      |
+| `npm run db:migrate`            | Aplicar migraciones pendientes sin borrar registros    |
+| `npm run iam:preview -- correo` | Ver token de correo pendiente en desarrollo local      |
+| `npm run test`                  | Compilar y ejecutar pruebas unitarias                  |
+| `npm run test:e2e`              | Compilar y probar HTTP sobre una base MariaDB temporal |
 
 Para añadir funcionalidades, comenzar por los contratos y las reglas del dominio, implementar los casos de uso y después incorporar persistencia y controladores. No ejecutar los scripts de creación de la base al iniciar el servidor.

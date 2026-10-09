@@ -94,9 +94,9 @@ ESLint restringe imports hacia framework y capas externas en domain/application.
 
 ## Persistencia y pruebas
 
-La base existente es `bd_lectura` en MariaDB de XAMPP, `127.0.0.1:3306`. Esta entrega prepara variables de entorno y directorios; todavía no crea un pool, selecciona ORM ni ejecuta migraciones. Los SQL originales están en `../BD_LECTURA` y no se ejecutan al iniciar el backend.
+La base existente es `bd_lectura` en MariaDB de XAMPP, `127.0.0.1:3306`. `platform/database` implementa el pool mysql2, UTC y cierre ordenado. IAM implementa repositorios sobre conexiones transaccionales, sin ORM. Las migraciones se aplican explícitamente con `npm run db:migrate`; los SQL originales están en `../BD_LECTURA` y no se ejecutan al iniciar el backend.
 
-Las futuras pruebas unitarias del dominio deben ejecutarse sin NestJS ni base de datos. Las de integración validarán adaptadores sobre una base aislada y las e2e validarán HTTP. Los directorios están preparados y todavía no incluyen pruebas de funcionalidades de negocio.
+Las pruebas unitarias de IAM se ejecutan sin NestJS ni base de datos. Sus pruebas e2e validan HTTP y los repositorios sobre un esquema MariaDB aislado. Escuela exporta `SchoolIdentityQueries` en su fachada para validar contextos escolares sin que IAM consulte directamente sus tablas. El estado funcional y los pendientes están en [IAM.md](IAM.md).
 
 ## Agregar el primer caso de uso
 

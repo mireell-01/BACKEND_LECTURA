@@ -1,2 +1,2 @@
-// Declarar aquí los contratos públicos cuando se implementen los casos de uso.
-export {};
+export { IamAuthGuard, CurrentActor } from './interface/http/guards/iam-auth.guard';
+export type { Actor } from './domain/entities/identity';

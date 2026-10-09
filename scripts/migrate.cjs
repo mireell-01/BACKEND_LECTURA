@@ -1,0 +1,55 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const mysql = require('mysql2/promise');
+require('dotenv').config({ quiet: true });
+
+async function main() {
+  const connection = await mysql.createConnection({
+    host: process.env.DB_HOST || '127.0.0.1',
+    port: Number(process.env.DB_PORT || 3306),
+    user: process.env.DB_USER || 'root',
+    password: process.env.DB_PASSWORD || '',
+    database: process.env.DB_NAME || 'bd_lectura',
+    timezone: 'Z',
+  });
+  try {
+    await connection.query("SET time_zone='+00:00'");
+    await connection.query(
+      'CREATE TABLE IF NOT EXISTS backend_migrations (nombre VARCHAR(180) PRIMARY KEY, aplicada_en DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB',
+    );
+    const directory = path.join(__dirname, '../src/platform/database/migrations');
+    for (const filename of fs
+      .readdirSync(directory)
+      .filter((name) => name.endsWith('.sql'))
+      .sort()) {
+      const [existing] = await connection.execute(
+        'SELECT nombre FROM backend_migrations WHERE nombre=?',
+        [filename],
+      );
+      if (existing.length) {
+        console.log(`Ya aplicada: ${filename}`);
+        continue;
+      }
+      const sql = fs
+        .readFileSync(path.join(directory, filename), 'utf8')
+        .replace(/^--.*$/gm, '')
+        .replace(/^USE\s+bd_lectura\s*;/im, '');
+      // Las migraciones actuales no contienen procedimientos ni delimitadores especiales.
+      for (const statement of sql
+        .split(';')
+        .map((part) => part.trim())
+        .filter(Boolean))
+        await connection.query(statement);
+      await connection.execute('INSERT INTO backend_migrations (nombre) VALUES (?)', [filename]);
+      console.log(`Aplicada: ${filename}`);
+    }
+  } finally {
+    await connection.end();
+  }
+}
+main().catch(() => {
+  console.error(
+    'No se pudo aplicar la migración. Verifique la conexión y el esquema; el DDL no es transaccional.',
+  );
+  process.exitCode = 1;
+});

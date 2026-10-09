@@ -8,6 +8,8 @@ export interface Environment {
   DB_NAME: string;
   DB_USER: string;
   DB_PASSWORD: string;
+  JWT_SECRET: string;
+  MFA_ENCRYPTION_KEY: string;
 }
 
 function port(value: unknown, fallback: number, name: string): number {
@@ -31,6 +33,14 @@ export function validateEnvironment(config: Record<string, unknown>): Environmen
   }
   const prefix = text(config.API_PREFIX, 'api/v1', 'API_PREFIX').replace(/^\/+|\/+$/g, '');
   if (!/^[a-zA-Z0-9/_-]+$/.test(prefix)) throw new Error('API_PREFIX no tiene un formato válido');
+  const jwtSecret = String(config.JWT_SECRET ?? '');
+  const mfaKey = String(config.MFA_ENCRYPTION_KEY ?? '');
+  if (jwtSecret.length < 64 || jwtSecret.includes('replace'))
+    throw new Error('JWT_SECRET requiere al menos 64 caracteres. Ejecute npm run secrets:init.');
+  if (!/^[a-f0-9]{64}$/.test(mfaKey))
+    throw new Error(
+      'MFA_ENCRYPTION_KEY requiere 32 bytes hexadecimales. Ejecute npm run secrets:init.',
+    );
 
   return {
     NODE_ENV: nodeEnv as Environment['NODE_ENV'],
@@ -42,5 +52,7 @@ export function validateEnvironment(config: Record<string, unknown>): Environmen
     DB_NAME: text(config.DB_NAME, 'bd_lectura', 'DB_NAME'),
     DB_USER: text(config.DB_USER, 'root', 'DB_USER'),
     DB_PASSWORD: String(config.DB_PASSWORD ?? ''),
+    JWT_SECRET: jwtSecret,
+    MFA_ENCRYPTION_KEY: mfaKey,
   };
 }

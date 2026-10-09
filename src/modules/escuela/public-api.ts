@@ -1,2 +1,1 @@
-// Declarar aquí los contratos públicos cuando se implementen los casos de uso.
-export {};
+export { SchoolIdentityQueries } from './application/ports/identity-queries';
