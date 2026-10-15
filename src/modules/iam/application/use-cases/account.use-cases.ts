@@ -27,6 +27,12 @@ export class AccountUseCases {
   }) {
     const email = normalizeEmail(input.email);
     validatePassword(input.password);
+    if (this.security.compromisedPassword(input.password))
+      throw new IamError(
+        'PASSWORD_DEBIL',
+        'Seleccione una contraseña que no aparezca en la lista de contraseñas comunes',
+        400,
+      );
     const passwordHash = await this.security.hash(input.password);
     return this.uow.run(async (repository) => {
       if (await repository.adult(email, true))
@@ -110,8 +116,38 @@ export class AccountUseCases {
     });
   }
 
+  async resendVerification(emailInput: string): Promise<void> {
+    const email = normalizeEmail(emailInput);
+    await this.uow.run(async (repository) => {
+      const adult = await repository.adult(email, true);
+      if (!adult || adult.estado !== 'PENDIENTE_VERIFICACION') return;
+      const now = this.security.now();
+      await repository.invalidateActions(adult.id, 'VERIFICAR_EMAIL', now);
+      const token = this.security.opaque();
+      await repository.saveAction({
+        id: this.security.id(),
+        cuentaId: adult.id,
+        tipo: 'VERIFICAR_EMAIL',
+        tokenHash: this.security.digest(token),
+        venceEn: new Date(now.getTime() + 86400000),
+        usadoEn: null,
+      });
+      await repository.outbox(this.security.id(), adult.id, 'IAM_VERIFICAR_EMAIL', {
+        email,
+        token,
+        venceEn: '24h',
+      });
+    });
+  }
+
   async resetPassword(token: string, password: string): Promise<void> {
     validatePassword(password);
+    if (this.security.compromisedPassword(password))
+      throw new IamError(
+        'PASSWORD_DEBIL',
+        'Seleccione una contraseña que no aparezca en la lista de contraseñas comunes',
+        400,
+      );
     const hash = await this.security.hash(password);
     await this.uow.run(async (repository) => {
       const now = this.security.now();

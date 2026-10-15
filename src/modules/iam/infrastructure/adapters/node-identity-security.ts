@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
@@ -12,6 +14,12 @@ import { Environment } from '../../../../config/environment';
 @Injectable()
 export class NodeIdentitySecurity extends IdentitySecurity {
   private readonly key: Buffer;
+  private readonly compromised = new Set(
+    readFileSync(resolve('assets/security/common-passwords.txt'), 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((value) => value.toLowerCase()),
+  );
   constructor(
     private readonly jwt: JwtService,
     config: ConfigService<Environment, true>,
@@ -33,6 +41,9 @@ export class NodeIdentitySecurity extends IdentitySecurity {
       timeCost: 3,
       parallelism: 1,
     });
+  }
+  compromisedPassword(value: string): boolean {
+    return this.compromised.has(value.trim().toLowerCase());
   }
   async verify(hash: string, value: string): Promise<boolean> {
     try {

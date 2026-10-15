@@ -19,6 +19,10 @@
     "secrets:init": "node scripts/init-secrets.cjs",
     "db:migrate": "node scripts/migrate.cjs",
     "iam:preview": "node scripts/iam-preview.cjs",
+    "iam:mail": "node scripts/iam-mail-worker.cjs",
+    "iam:export": "node scripts/iam-export-worker.cjs",
+    "iam:erase": "node scripts/iam-erasure-worker.cjs",
+    "iam:jobs": "node scripts/iam-jobs.cjs --watch",
     "test": "npm run build && node --test test/unit/*.test.cjs",
     "test:e2e": "npm run build && node --test test/e2e/*.test.cjs"
   },
@@ -35,7 +39,9 @@
     "cookie-parser": "^1.4.7",
     "dotenv": "^18.0.6",
     "mysql2": "^3.24.5",
+    "nodemailer": "^10.1.1",
     "otplib": "^13.5.0",
+    "pdfkit": "^0.20.2",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "uuidv7": "^1.2.1"

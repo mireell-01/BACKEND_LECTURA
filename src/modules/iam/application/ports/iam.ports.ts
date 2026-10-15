@@ -8,6 +8,7 @@ export abstract class IdentitySecurity {
   abstract id(): string;
   abstract now(): Date;
   abstract hash(value: string): Promise<string>;
+  abstract compromisedPassword(value: string): boolean;
   abstract verify(hash: string, value: string): Promise<boolean>;
   abstract opaque(): string;
   abstract digest(value: string): string;
@@ -21,6 +22,7 @@ export abstract class IdentitySecurity {
 }
 // Lectura de contexto escolar mediante un puerto; no hay SQL en los casos de uso.
 export abstract class SchoolIdentityContext {
+  abstract classroom(code: string): Promise<{ nombre: string; estudianteIds: string[] } | null>;
   abstract canAccessStudent(code: string, studentId: string): Promise<boolean>;
   abstract teacherCanManage(teacherId: string, studentId: string): Promise<boolean>;
   abstract teacherInInstitution(teacherId: string, institutionId: string): Promise<boolean>;

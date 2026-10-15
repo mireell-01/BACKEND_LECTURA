@@ -18,6 +18,10 @@ import { CurrentActor, IamAuthGuard } from '../guards/iam-auth.guard';
 @UseGuards(IamAuthGuard)
 export class FamilyController {
   constructor(private readonly families: FamilyUseCases) {}
+  @Get('consentimientos')
+  consents(@CurrentActor() actor: Actor) {
+    return this.families.listConsents(actor);
+  }
   @Post('consentimientos')
   consent(@CurrentActor() actor: Actor, @Body() input: CreateConsentDto) {
     return this.families.createConsent(actor, input);

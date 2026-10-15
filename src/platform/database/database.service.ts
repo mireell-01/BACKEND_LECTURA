@@ -29,7 +29,7 @@ export class DatabaseService implements OnModuleInit, OnApplicationShutdown {
     await this.pool.query('SELECT 1');
     // Falla de forma explícita si no se aplicó la migración, en lugar de fallar al iniciar sesión.
     await this.pool.query(
-      'SELECT ultima_actividad_en, contexto, mfa_verificada FROM iam_refresh_token LIMIT 0',
+      'SELECT ultima_actividad_en, contexto, mfa_verificada, codigo_aula FROM iam_refresh_token LIMIT 0',
     );
   }
 

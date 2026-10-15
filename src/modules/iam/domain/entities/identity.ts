@@ -35,6 +35,7 @@ export interface Session {
   cuentaId: string | null;
   estudianteId: string | null;
   dispositivoId: string | null;
+  codigoAula: string | null;
   tokenHash: string;
   venceEn: Date;
   revocadoEn: Date | null;

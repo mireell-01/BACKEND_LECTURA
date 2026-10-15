@@ -29,7 +29,9 @@ export function validatePin(pin: string, birthYear: number): void {
   if (
     !/^\d{4}$/.test(pin) ||
     /^(\d)\1{3}$/.test(pin) ||
-    ['1234', '4321', String(birthYear)].includes(pin)
+    '01234567890123456789'.includes(pin) ||
+    '98765432109876543210'.includes(pin) ||
+    pin === String(birthYear)
   ) {
     throw new IamError(
       'PIN_DEBIL',

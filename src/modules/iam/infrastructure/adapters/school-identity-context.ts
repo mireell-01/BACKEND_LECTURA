@@ -10,6 +10,9 @@ export class MysqlSchoolIdentityContext extends SchoolIdentityContext {
   canAccessStudent(code: string, studentId: string): Promise<boolean> {
     return this.queries.canAccessStudent(code, studentId);
   }
+  classroom(code: string) {
+    return this.queries.classroom(code);
+  }
   teacherCanManage(teacherId: string, studentId: string): Promise<boolean> {
     return this.queries.teacherCanManage(teacherId, studentId);
   }

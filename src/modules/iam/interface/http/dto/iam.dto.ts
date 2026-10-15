@@ -66,6 +66,17 @@ export class StudentLoginDto extends PinDto {
   @IsOptional() @IsString() @Matches(/^[a-f0-9]{64}$/) dispositivoToken?: string;
   @IsOptional() @IsString() @Matches(/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/) codigoAula?: string;
 }
+export class ClassroomDto {
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsString()
+  @Matches(/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/)
+  codigoAula!: string;
+}
+export class FamilyContextDto {
+  @IsString() @Matches(/^[a-f0-9]{64}$/) dispositivoToken!: string;
+}
 export class MfaConfigureDto {
   @IsString() @Length(1, 128) password!: string;
 }

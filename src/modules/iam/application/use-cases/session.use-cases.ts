@@ -2,7 +2,7 @@ import { Actor, Session } from '../../domain/entities/identity';
 import { IamError } from '../../domain/errors/iam-error';
 import { IamRepository } from '../../domain/repositories/iam.repository';
 import { normalizeEmail } from '../../domain/services/identity-policy';
-import { IamUnitOfWork, IdentitySecurity } from '../ports/iam.ports';
+import { IamUnitOfWork, IdentitySecurity, SchoolIdentityContext } from '../ports/iam.ports';
 
 const unauthorized = () =>
   new IamError('CREDENCIALES_INVALIDAS', 'Credenciales o sesión inválidas', 401);
@@ -10,6 +10,7 @@ export class SessionUseCases {
   constructor(
     private readonly uow: IamUnitOfWork,
     private readonly security: IdentitySecurity,
+    private readonly school: SchoolIdentityContext,
   ) {}
 
   async issue(
@@ -19,6 +20,7 @@ export class SessionUseCases {
     context: Session['contexto'],
     mfa: boolean,
     deviceId: string | null = null,
+    classroomCode: string | null = null,
   ) {
     const now = this.security.now();
     const refreshToken = this.security.opaque();
@@ -27,6 +29,7 @@ export class SessionUseCases {
       cuentaId: kind === 'ADULTO' ? id : null,
       estudianteId: kind === 'ESTUDIANTE' ? id : null,
       dispositivoId: deviceId,
+      codigoAula: classroomCode,
       tokenHash: this.security.digest(refreshToken),
       venceEn: new Date(now.getTime() + 30 * 86400000),
       revocadoEn: null,
@@ -116,6 +119,11 @@ export class SessionUseCases {
     if (!student || student.estado !== 'ACTIVO') throw unauthorized();
     const consent = await repository.consent(student.consentimientoId);
     if (!consent || consent.revocadoEn) throw unauthorized();
+    if (
+      session.contexto === 'AULA' &&
+      (!session.codigoAula || !(await this.school.canAccessStudent(session.codigoAula, student.id)))
+    )
+      throw unauthorized();
     if (session.contexto === 'FAMILIA') {
       const device = session.dispositivoId
         ? await repository.device(session.dispositivoId, true)
@@ -168,6 +176,7 @@ export class SessionUseCases {
         previous.contexto,
         actor.mfaVerificada,
         previous.dispositivoId,
+        previous.codigoAula,
       );
       await repository.revokeSession(previous.id, this.security.now(), result.session.id);
       return result;

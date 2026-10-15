@@ -34,12 +34,23 @@ async function main() {
         .readFileSync(path.join(directory, filename), 'utf8')
         .replace(/^--.*$/gm, '')
         .replace(/^USE\s+bd_lectura\s*;/im, '');
-      // Las migraciones actuales no contienen procedimientos ni delimitadores especiales.
-      for (const statement of sql
-        .split(';')
-        .map((part) => part.trim())
-        .filter(Boolean))
-        await connection.query(statement);
+      let delimiter = ';';
+      let pending = '';
+      for (const line of sql.split(/\r?\n/)) {
+        const change = line.trim().match(/^DELIMITER\s+(\S+)$/i);
+        if (change) {
+          if (pending.trim()) throw new Error('Delimitador dentro de una sentencia');
+          delimiter = change[1];
+        } else {
+          pending += line + '\n';
+          if (pending.trimEnd().endsWith(delimiter)) {
+            const statement = pending.trimEnd().slice(0, -delimiter.length).trim();
+            if (statement) await connection.query(statement);
+            pending = '';
+          }
+        }
+      }
+      if (pending.trim()) throw new Error('Sentencia SQL sin terminar');
       await connection.execute('INSERT INTO backend_migrations (nombre) VALUES (?)', [filename]);
       console.log(`Aplicada: ${filename}`);
     }

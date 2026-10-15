@@ -1,5 +1,7 @@
 # Módulo Identidad y Acceso
 
+Estado actualizado y recorridos Android: [CIERRE_IAM.md](CIERRE_IAM.md). La implementación incluye los procesadores de correo, exportación y eliminación; la entrega real de correo depende de configurar SMTP.
+
 Primera implementación funcional del backend. Usa MariaDB existente en `127.0.0.1:3306`, Clean Architecture y transacciones de repositorio. Las entidades y casos de uso no importan NestJS ni mysql2.
 
 ## Funcionalidades implementadas
@@ -22,6 +24,8 @@ Primera implementación funcional del backend. Usa MariaDB existente en `127.0.0
 ## Endpoints
 
 Todas las rutas usan el prefijo `/api/v1`.
+
+El cliente Android consulta primero `POST /auth/estudiante/aula` con `codigoAula`. Devuelve el nombre del aula y solo id, alias y avatar de perfiles activos con matrícula y consentimiento vigentes. Normaliza el código, devuelve 404 para aulas desconocidas o archivadas y limita la consulta a 20 solicitudes por minuto por IP. No entrega credenciales ni datos del responsable. El login vuelve a validar el contexto antes de comprobar el PIN.
 
 | Método | Ruta                             | Acceso                                 | Resultado                                         |
 | ------ | -------------------------------- | -------------------------------------- | ------------------------------------------------- |
@@ -75,7 +79,7 @@ Registrar con `POST /api/v1/auth/registro`:
 }
 ```
 
-Los correos todavía no se envían: se guardan como eventos privados en `admin_outbox_evento`. Para obtener el token local en development:
+Los correos se guardan como eventos privados en `admin_outbox_evento`; `iam:jobs` los entrega si SMTP e `IAM_MAIL_ENABLED` están configurados. En esta instalación falta confirmar el proveedor. Para obtener el token local en development:
 
 ```powershell
 rtk proxy npm run iam:preview -- familiar@example.com
@@ -83,7 +87,7 @@ rtk proxy npm run iam:preview -- familiar@example.com
 
 Enviar el token a `POST /auth/verificar-correo` con `{"token":"<token>"}`. Después llamar `POST /auth/login` con `email` y `password`. El login devuelve `accessToken` y establece la cookie de renovación.
 
-La vista previa es un comando local, no un endpoint HTTP. No compartir el token. El outbox contiene los tokens que el futuro worker necesita para entregar correos; sus datos deben tener acceso restringido y eliminarse o sanearse después de la entrega.
+La vista previa es un comando local, no un endpoint HTTP. No compartir el token. El procesador elimina los tokens del outbox al entregar el correo o detectar que vencieron. Los eventos pendientes requieren acceso restringido.
 
 ## Probar el perfil infantil
 
@@ -134,9 +138,9 @@ El siguiente login requiere `codigoMfa` o `codigoRecuperacion`. No hay todavía 
 
 ## Pendientes explícitos
 
-- Worker de correo y configuración SMTP: RF-002/RF-004 tienen token y outbox, pero todavía no entrega automática.
-- Worker de exportación JSON/PDF, enlaces firmados, eliminación/anonimización transversal y política de retención: RF-012/RF-013 registran solicitudes, no completan esas tareas. No se devuelven como completadas.
-- Corpus completo de contraseñas filtradas: actualmente se rechaza una lista local mínima de contraseñas comunes y longitudes inválidas.
+- Configurar el proveedor SMTP y verificar una entrega real. El procesador y sus reintentos ya están implementados.
+- Mantener el procesador IAM supervisado en producción y definir retención de respaldos externos. Exportación JSON/PDF, enlaces firmados y borrado transaccional del esquema actual ya están implementados y probados en una base aislada.
+- Mantener actualizada la lista local de 10 001 contraseñas comunes; no se presenta como un corpus universal de filtraciones.
 - Gestión de vínculos familiares adicionales, invitaciones y tarjetas de acceso: corresponde al avance de Escuela/Familia.
 - Aprovisionamiento de roles administrativos con MFA y recuperación administrativa de factores.
 - Rate limiting compartido entre instancias, workers de inactividad y observabilidad operativa; el limitador actual se mantiene en memoria por proceso.

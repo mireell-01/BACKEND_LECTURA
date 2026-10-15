@@ -86,7 +86,7 @@ export class MysqlIamRepository extends IamRepository {
   }
   async createSession(s: Session): Promise<void> {
     await this.execute(
-      'INSERT INTO iam_refresh_token (id,cuenta_id,estudiante_id,dispositivo_id,token_hash,vence_en,ultima_actividad_en,contexto,mfa_verificada) VALUES (?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO iam_refresh_token (id,cuenta_id,estudiante_id,dispositivo_id,token_hash,vence_en,ultima_actividad_en,contexto,mfa_verificada,codigo_aula) VALUES (?,?,?,?,?,?,?,?,?,?)',
       [
         s.id,
         s.cuentaId,
@@ -97,12 +97,13 @@ export class MysqlIamRepository extends IamRepository {
         s.ultimaActividadEn,
         s.contexto,
         s.mfaVerificada,
+        s.codigoAula,
       ],
     );
   }
   async session(value: string, byHash = false): Promise<Session | null> {
     const [session] = await this.rows<Session>(
-      `SELECT id,cuenta_id AS cuentaId,estudiante_id AS estudianteId,dispositivo_id AS dispositivoId,token_hash AS tokenHash,vence_en AS venceEn,revocado_en AS revocadoEn,ultima_actividad_en AS ultimaActividadEn,contexto,mfa_verificada AS mfaVerificada FROM iam_refresh_token WHERE ${byHash ? 'token_hash' : 'id'}=? FOR UPDATE`,
+      `SELECT id,cuenta_id AS cuentaId,estudiante_id AS estudianteId,dispositivo_id AS dispositivoId,codigo_aula AS codigoAula,token_hash AS tokenHash,vence_en AS venceEn,revocado_en AS revocadoEn,ultima_actividad_en AS ultimaActividadEn,contexto,mfa_verificada AS mfaVerificada FROM iam_refresh_token WHERE ${byHash ? 'token_hash' : 'id'}=? FOR UPDATE`,
       [value],
     );
     return session ?? null;
@@ -139,6 +140,12 @@ export class MysqlIamRepository extends IamRepository {
     await this.execute(
       'INSERT INTO iam_consentimiento (id,otorgante_id,tipo,institucion_id,version_politica,medio,evidencia_uri) VALUES (?,?,?,?,?,?,?)',
       [c.id, c.otorganteId, c.tipo, c.institucionId, c.versionPolitica, c.medio, c.evidenciaUri],
+    );
+  }
+  async consentsForAdult(id: string): Promise<Consent[]> {
+    return this.rows<Consent>(
+      'SELECT id,otorgante_id AS otorganteId,tipo,institucion_id AS institucionId,version_politica AS versionPolitica,medio,evidencia_uri AS evidenciaUri,revocado_en AS revocadoEn FROM iam_consentimiento WHERE otorgante_id=? ORDER BY id DESC',
+      [id],
     );
   }
   async revokeConsent(id: string, now: Date): Promise<void> {

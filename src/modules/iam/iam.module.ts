@@ -19,6 +19,9 @@ import { MysqlSchoolIdentityContext } from './infrastructure/adapters/school-ide
 import { AuthController } from './interface/http/controllers/auth.controller';
 import { FamilyController } from './interface/http/controllers/family.controller';
 import { IamAuthGuard } from './interface/http/guards/iam-auth.guard';
+import { PersonalDataQueries } from './application/ports/personal-data';
+import { MysqlPersonalDataQueries } from './infrastructure/adapters/personal-data-queries';
+import { PersonalDataController } from './interface/http/controllers/personal-data.controller';
 
 @Module({
   imports: [
@@ -31,8 +34,9 @@ import { IamAuthGuard } from './interface/http/guards/iam-auth.guard';
       }),
     }),
   ],
-  controllers: [AuthController, FamilyController],
+  controllers: [AuthController, FamilyController, PersonalDataController],
   providers: [
+    { provide: PersonalDataQueries, useClass: MysqlPersonalDataQueries },
     { provide: IamUnitOfWork, useClass: MysqlIamUnitOfWork },
     { provide: IdentitySecurity, useClass: NodeIdentitySecurity },
     { provide: SchoolIdentityContext, useClass: MysqlSchoolIdentityContext },
@@ -44,9 +48,9 @@ import { IamAuthGuard } from './interface/http/guards/iam-auth.guard';
     },
     {
       provide: SessionUseCases,
-      inject: [IamUnitOfWork, IdentitySecurity],
-      useFactory: (uow: IamUnitOfWork, security: IdentitySecurity) =>
-        new SessionUseCases(uow, security),
+      inject: [IamUnitOfWork, IdentitySecurity, SchoolIdentityContext],
+      useFactory: (uow: IamUnitOfWork, security: IdentitySecurity, school: SchoolIdentityContext) =>
+        new SessionUseCases(uow, security, school),
     },
     {
       provide: FamilyUseCases,

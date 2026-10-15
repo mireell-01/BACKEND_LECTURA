@@ -28,6 +28,7 @@ export abstract class IamRepository {
   abstract revokeStudentSessions(id: string, now: Date): Promise<void>;
   abstract touchSession(id: string, now: Date): Promise<void>;
   abstract consent(id: string): Promise<Consent | null>;
+  abstract consentsForAdult(id: string): Promise<Consent[]>;
   abstract createConsent(consent: Consent): Promise<void>;
   abstract revokeConsent(id: string, now: Date): Promise<void>;
   abstract student(id: string): Promise<Student | null>;

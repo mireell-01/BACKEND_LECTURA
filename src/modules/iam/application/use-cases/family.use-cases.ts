@@ -115,6 +115,18 @@ export class FamilyUseCases {
     });
   }
 
+  async listConsents(actor: Actor) {
+    this.adult(actor);
+    return this.uow.run(async (repository) =>
+      (await repository.consentsForAdult(actor.id)).map((consent) => ({
+        id: consent.id,
+        tipo: consent.tipo,
+        versionPolitica: consent.versionPolitica,
+        revocado: consent.revocadoEn !== null,
+      })),
+    );
+  }
+
   async createStudent(
     actor: Actor,
     input: {
@@ -231,6 +243,53 @@ export class FamilyUseCases {
     });
   }
 
+  async classroom(code: string) {
+    const classroom = await this.school.classroom(code);
+    if (!classroom) throw new IamError('AULA_NO_DISPONIBLE', 'Revisa el código de tu aula', 404);
+    return this.uow.run(async (repository) => {
+      const perfiles: { id: string; alias: string; avatarCodigo: string }[] = [];
+      for (const id of classroom.estudianteIds) {
+        const student = await repository.student(id);
+        if (!student || student.estado !== 'ACTIVO') continue;
+        const consent = await repository.consent(student.consentimientoId);
+        if (!consent || consent.revocadoEn) continue;
+        perfiles.push({ id: student.id, alias: student.alias, avatarCodigo: student.avatarCodigo });
+      }
+      perfiles.sort((a, b) => a.alias.localeCompare(b.alias, 'es') || a.id.localeCompare(b.id));
+      return { nombre: classroom.nombre, perfiles };
+    });
+  }
+
+  async familyContext(token: string) {
+    return this.uow.run(async (repository) => {
+      const device = await repository.device(this.security.digest(token));
+      if (!device || device.revocadoEn || device.venceEn <= this.security.now())
+        throw new IamError(
+          'CONTEXTO_INVALIDO',
+          'Vuelva a vincular el dispositivo desde la cuenta familiar',
+          401,
+        );
+      const adult = await repository.adult(device.cuentaId);
+      if (!adult || adult.estado !== 'ACTIVA' || !adult.roles.includes('FAMILIAR'))
+        throw new IamError(
+          'CONTEXTO_INVALIDO',
+          'Vuelva a vincular el dispositivo desde la cuenta familiar',
+          401,
+        );
+      const perfiles: { id: string; alias: string; avatarCodigo: string }[] = [];
+      for (const student of await repository.studentsForAdult(adult.id)) {
+        const consent = await repository.consent(student.consentimientoId);
+        if (student.estado === 'ACTIVO' && consent && !consent.revocadoEn)
+          perfiles.push({
+            id: student.id,
+            alias: student.alias,
+            avatarCodigo: student.avatarCodigo,
+          });
+      }
+      return { nombre: 'Lectura en casa', perfiles };
+    });
+  }
+
   async studentLogin(input: {
     estudianteId: string;
     pin: string;
@@ -299,6 +358,7 @@ export class FamilyUseCases {
         input.codigoAula ? 'AULA' : 'FAMILIA',
         false,
         deviceId,
+        input.codigoAula ?? null,
       );
     });
     // Los fallos de PIN se confirman antes de devolver el error HTTP.

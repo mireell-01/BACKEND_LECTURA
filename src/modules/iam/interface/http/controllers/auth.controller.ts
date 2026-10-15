@@ -10,6 +10,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomBytes } from 'node:crypto';
+import { accountLinkPage } from '../account-link-page';
+import { Throttle } from '@nestjs/throttler';
 import { Request, Response } from 'express';
 import { AccountUseCases } from '../../../application/use-cases/account.use-cases';
 import { FamilyUseCases } from '../../../application/use-cases/family.use-cases';
@@ -19,6 +22,8 @@ import { Actor } from '../../../domain/entities/identity';
 import { Environment } from '../../../../../config/environment';
 import {
   LoginDto,
+  ClassroomDto,
+  FamilyContextDto,
   MfaConfigureDto,
   MfaEnableDto,
   RecoverDto,
@@ -38,6 +43,17 @@ export class AuthController {
     private readonly mfa: MfaUseCases,
     private readonly config: ConfigService<Environment, true>,
   ) {}
+  @Get('enlace')
+  accountLink(@Res() response: Response) {
+    const nonce = randomBytes(24).toString('base64');
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('Referrer-Policy', 'no-referrer');
+    response.setHeader(
+      'Content-Security-Policy',
+      `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+    );
+    response.type('html').send(accountLinkPage(nonce));
+  }
   private cookie(response: Response, value: string): void {
     response.cookie('lectura_refresh', value, {
       httpOnly: true,
@@ -67,10 +83,23 @@ export class AuthController {
     await this.accounts.verifyEmail(input.token);
     return { mensaje: 'Correo verificado' };
   }
+  @Post('reenviar-verificacion')
+  @HttpCode(202)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async resendVerification(@Body() input: RecoverDto) {
+    await this.accounts.resendVerification(input.email);
+    return { mensaje: 'Si la cuenta está pendiente, recibirá un nuevo enlace' };
+  }
   @Post('login')
   @HttpCode(200)
   async login(@Body() input: LoginDto, @Res({ passthrough: true }) response: Response) {
     return this.present(await this.sessions.login(input), response);
+  }
+  @Post('estudiante/aula')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  classroom(@Body() input: ClassroomDto) {
+    return this.families.classroom(input.codigoAula);
   }
   @Post('estudiante/login')
   @HttpCode(200)
@@ -79,6 +108,12 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ) {
     return this.present(await this.families.studentLogin(input), response);
+  }
+  @Post('estudiante/familia')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  familyContext(@Body() input: FamilyContextDto) {
+    return this.families.familyContext(input.dispositivoToken);
   }
   @Post('refresh')
   @HttpCode(200)
