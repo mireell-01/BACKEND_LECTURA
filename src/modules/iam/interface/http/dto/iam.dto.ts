@@ -39,6 +39,19 @@ export class LoginDto {
   @IsOptional() @IsString() @Matches(/^\d{6}$/) codigoMfa?: string;
   @IsOptional() @IsString() @Matches(/^[a-f0-9]{24}$/) codigoRecuperacion?: string;
 }
+export class StudentAccountLoginDto {
+  @IsString()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @Matches(/^[a-z0-9_]{3,30}$/)
+  usuario!: string;
+  @IsString() @Length(1, 128) password!: string;
+}
+export class StudentAccountRegisterDto extends StudentAccountLoginDto {
+  @IsString() @Length(8, 128) declare password: string;
+  @IsInt() @Min(1) @Max(120) edad!: number;
+}
 export class CreateConsentDto {
   @IsIn(['PARENTAL', 'INSTITUCIONAL']) tipo!: 'PARENTAL' | 'INSTITUCIONAL';
   @IsOptional() @IsUUID() institucionId?: string;

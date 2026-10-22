@@ -12,6 +12,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { accountLinkPage } from '../account-link-page';
+import { StudentAccountUseCases } from '../../../application/use-cases/student-account.use-cases';
+import { StudentAccountLoginDto, StudentAccountRegisterDto } from '../dto/iam.dto';
 import { Throttle } from '@nestjs/throttler';
 import { Request, Response } from 'express';
 import { AccountUseCases } from '../../../application/use-cases/account.use-cases';
@@ -37,6 +39,7 @@ import { CurrentActor, IamAuthGuard } from '../guards/iam-auth.guard';
 @Controller('auth')
 export class AuthController {
   constructor(
+    private readonly students: StudentAccountUseCases,
     private readonly accounts: AccountUseCases,
     private readonly sessions: SessionUseCases,
     private readonly families: FamilyUseCases,
@@ -100,6 +103,20 @@ export class AuthController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   classroom(@Body() input: ClassroomDto) {
     return this.families.classroom(input.codigoAula);
+  }
+  @Post('estudiante/registro')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  registerStudent(@Body() input: StudentAccountRegisterDto) {
+    return this.students.register(input);
+  }
+  @Post('estudiante/acceso')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async loginStudentAccount(
+    @Body() input: StudentAccountLoginDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    return this.present(await this.students.login(input), response);
   }
   @Post('estudiante/login')
   @HttpCode(200)

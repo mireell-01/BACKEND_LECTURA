@@ -96,7 +96,7 @@ export class SessionUseCases {
     const now = this.security.now();
     if (!session || session.revocadoEn || session.venceEn <= now) throw unauthorized();
     const inactivity = session.contexto === 'AULA' ? 10 * 60000 : 30 * 60000;
-    if (now.getTime() - session.ultimaActividadEn.getTime() > inactivity) throw unauthorized();
+    if (now.getTime() - session.ultimaActividadEn.getTime() >= inactivity) throw unauthorized();
     if (session.cuentaId) {
       const adult = await repository.adult(session.cuentaId);
       if (!adult || adult.estado !== 'ACTIVA') throw unauthorized();
@@ -117,8 +117,12 @@ export class SessionUseCases {
     }
     const student = session.estudianteId ? await repository.student(session.estudianteId) : null;
     if (!student || student.estado !== 'ACTIVO') throw unauthorized();
-    const consent = await repository.consent(student.consentimientoId);
-    if (!consent || consent.revocadoEn) throw unauthorized();
+    if (session.contexto === 'ESTUDIANTE') {
+      if (!student.usuario || !student.passwordHash) throw unauthorized();
+    } else {
+      const consent = await repository.consent(student.consentimientoId);
+      if (!consent || consent.revocadoEn) throw unauthorized();
+    }
     if (
       session.contexto === 'AULA' &&
       (!session.codigoAula || !(await this.school.canAccessStudent(session.codigoAula, student.id)))

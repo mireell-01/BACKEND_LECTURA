@@ -10,6 +10,7 @@ export interface Environment {
   DB_PASSWORD: string;
   JWT_SECRET: string;
   MFA_ENCRYPTION_KEY: string;
+  IAM_REQUIRE_EMAIL_VERIFICATION: boolean;
 }
 
 function port(value: unknown, fallback: number, name: string): number {
@@ -31,6 +32,11 @@ export function validateEnvironment(config: Record<string, unknown>): Environmen
   if (!['development', 'test', 'production'].includes(nodeEnv)) {
     throw new Error('NODE_ENV debe ser development, test o production');
   }
+  const emailVerification = String(config.IAM_REQUIRE_EMAIL_VERIFICATION ?? 'true');
+  if (!['true', 'false'].includes(emailVerification))
+    throw new Error('IAM_REQUIRE_EMAIL_VERIFICATION debe ser true o false');
+  if (nodeEnv === 'production' && emailVerification === 'false')
+    throw new Error('En production se requiere verificar el correo');
   const prefix = text(config.API_PREFIX, 'api/v1', 'API_PREFIX').replace(/^\/+|\/+$/g, '');
   if (!/^[a-zA-Z0-9/_-]+$/.test(prefix)) throw new Error('API_PREFIX no tiene un formato válido');
   const jwtSecret = String(config.JWT_SECRET ?? '');
@@ -44,6 +50,7 @@ export function validateEnvironment(config: Record<string, unknown>): Environmen
 
   return {
     NODE_ENV: nodeEnv as Environment['NODE_ENV'],
+    IAM_REQUIRE_EMAIL_VERIFICATION: emailVerification === 'true',
     HOST: text(config.HOST, '127.0.0.1', 'HOST'),
     PORT: port(config.PORT, 3000, 'PORT'),
     API_PREFIX: prefix,

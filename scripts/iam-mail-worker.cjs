@@ -106,6 +106,7 @@ async function main() {
     timezone: 'Z',
   });
   try {
+    await connection.query("SET time_zone = '+00:00'");
     console.info(
       await deliverPending(connection, transport, {
         baseUrl: process.env.PUBLIC_API_URL,

@@ -13,6 +13,7 @@ const databasePort = Number(process.env.TEST_DB_PORT || 3306);
 const port = 33101;
 const baseUrl = `http://127.0.0.1:${port}/api/v1`;
 let connection, server;
+let serverEnv;
 let classroomId;
 let bearer,
   refresh,
@@ -42,10 +43,10 @@ async function request(method, route, body, token, cookie) {
     cookie: response.headers.get('set-cookie')?.split(';')[0],
   };
 }
-async function mailToken(type) {
+async function mailToken(type, ownerId = accountId) {
   const [rows] = await connection.execute(
     'SELECT payload FROM admin_outbox_evento WHERE agregado_id=? AND evento_tipo=? ORDER BY creado_en DESC LIMIT 1',
-    [accountId, type],
+    [ownerId, type],
   );
   assert.equal(rows.length, 1);
   const payload =
@@ -61,6 +62,8 @@ before(async () => {
     user: 'root',
     timezone: 'Z',
   });
+  // timezone de mysql2 solo convierte valores; la sesión SQL también debe usar UTC.
+  await connection.query("SET time_zone = '+00:00'");
   const scripts = [
     '01_crear_base_y_tablas.sql',
     '02_catalogos.sql',
@@ -88,6 +91,7 @@ before(async () => {
   const env = {
     ...process.env,
     NODE_ENV: 'test',
+    IAM_REQUIRE_EMAIL_VERIFICATION: 'true',
     PORT: String(port),
     HOST: '127.0.0.1',
     DB_NAME: databaseName,
@@ -98,6 +102,7 @@ before(async () => {
     JWT_SECRET: randomBytes(32).toString('hex'),
     MFA_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
   };
+  serverEnv = env;
   const migration = spawnSync(process.execPath, ['scripts/migrate.cjs'], {
     cwd: root,
     env,
@@ -137,6 +142,90 @@ after(async () => {
     assert.match(databaseName, /^bd_lectura_iam_test_[a-f0-9]{12}$/);
     await connection.query(`DROP DATABASE IF EXISTS ${databaseName}`);
     await connection.end();
+  }
+});
+
+test('Registro directo crea cuentas activas sin tokens ni correos y permite login', async () => {
+  const direct = spawn(process.execPath, ['dist/main.js'], {
+    cwd: root,
+    env: { ...serverEnv, PORT: '33102', IAM_REQUIRE_EMAIL_VERIFICATION: 'false' },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  async function call(route, body, token) {
+    const response = await fetch(`http://127.0.0.1:33102/api/v1${route}`, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, body: await response.json() };
+  }
+  try {
+    let ready = false;
+    for (let i = 0; i < 240; i++) {
+      if (direct.exitCode !== null) throw new Error('No inició el servidor de registro directo');
+      try {
+        ready = (await call('/health')).status === 200;
+      } catch {}
+      if (ready) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    assert.ok(ready);
+    for (const rol of ['FAMILIAR', 'DOCENTE']) {
+      const input = {
+        nombre: 'Registro directo',
+        email: `directo-${rol.toLowerCase()}@example.invalid`,
+        password,
+        rol,
+      };
+      const registered = await call('/auth/registro', input);
+      assert.equal(registered.status, 201);
+      assert.equal(registered.body.estado, 'ACTIVA');
+      assert.equal('passwordHash' in registered.body, false);
+      const id = registered.body.id;
+      const [rows] = await connection.execute(
+        'SELECT estado, email_verificado_en, password_hash FROM iam_cuenta_adulta WHERE id=?',
+        [id],
+      );
+      assert.equal(rows[0].estado, 'ACTIVA');
+      assert.equal(rows[0].email_verificado_en, null);
+      assert.match(rows[0].password_hash, /^\$argon2id\$/);
+      for (const query of [
+        'SELECT COUNT(*) AS total FROM iam_token_accion WHERE cuenta_id=?',
+        'SELECT COUNT(*) AS total FROM admin_outbox_evento WHERE agregado_id=?',
+      ]) {
+        const [counts] = await connection.execute(query, [id]);
+        assert.equal(Number(counts[0].total), 0);
+      }
+      assert.equal((await call('/auth/registro', input)).status, 409);
+      assert.equal(
+        (await call('/auth/login', { email: input.email, password: 'incorrecta' })).status,
+        401,
+      );
+      const login = await call('/auth/login', { email: input.email, password });
+      assert.equal(login.status, 200);
+      assert.equal((await call('/auth/me', undefined, login.body.accessToken)).body.id, id);
+    }
+    assert.equal(
+      (
+        await call('/auth/registro', {
+          nombre: 'No permitido',
+          email: 'directo-admin@example.invalid',
+          password,
+          rol: 'ADMIN_PLATAFORMA',
+        })
+      ).status,
+      400,
+    );
+  } finally {
+    if (direct.exitCode === null) {
+      const closed = new Promise((resolve) => direct.once('exit', resolve));
+      direct.kill();
+      await closed;
+    }
   }
 });
 
@@ -247,6 +336,78 @@ test('Refresh concurrente permite un uso; logout invalida el access token', asyn
   const login = await request('POST', '/auth/login', { email, password });
   bearer = login.body.accessToken;
 });
+test('Enlaces vencidos de verificación y recuperación no cambian la cuenta', async () => {
+  const isolatedEmail = 'caducidad-e2e@example.invalid';
+  const registered = await request('POST', '/auth/registro', {
+    nombre: 'Prueba de caducidad',
+    email: isolatedEmail,
+    password,
+    rol: 'FAMILIAR',
+  });
+  assert.equal(registered.status, 201);
+  const owner = registered.body.id;
+  const expiredVerification = await mailToken('IAM_VERIFICAR_EMAIL', owner);
+  await connection.execute(
+    'UPDATE iam_token_accion SET vence_en=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 SECOND) WHERE cuenta_id=?',
+    [owner],
+  );
+  assert.equal(
+    (await request('POST', '/auth/verificar-correo', { token: expiredVerification })).status,
+    400,
+  );
+  assert.equal(
+    (await request('POST', '/auth/login', { email: isolatedEmail, password })).status,
+    403,
+  );
+  assert.equal(
+    (await request('POST', '/auth/reenviar-verificacion', { email: isolatedEmail })).status,
+    202,
+  );
+  const verification = await mailToken('IAM_VERIFICAR_EMAIL', owner);
+  assert.notEqual(verification, expiredVerification);
+  assert.equal(
+    (await request('POST', '/auth/verificar-correo', { token: verification })).status,
+    200,
+  );
+  assert.equal((await request('POST', '/auth/recuperar', { email: isolatedEmail })).status, 202);
+  const expiredRecovery = await mailToken('IAM_RECUPERAR_PASSWORD', owner);
+  await connection.execute(
+    'UPDATE iam_token_accion SET vence_en=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 SECOND) WHERE cuenta_id=? AND usado_en IS NULL',
+    [owner],
+  );
+  assert.equal(
+    (
+      await request('POST', '/auth/restablecer', {
+        token: expiredRecovery,
+        password: changedPassword,
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await request('POST', '/auth/login', { email: isolatedEmail, password })).status,
+    200,
+  );
+  assert.equal(
+    (await request('POST', '/auth/login', { email: isolatedEmail, password: changedPassword }))
+      .status,
+    401,
+  );
+  assert.equal((await request('POST', '/auth/recuperar', { email: isolatedEmail })).status, 202);
+  const recovery = await mailToken('IAM_RECUPERAR_PASSWORD', owner);
+  assert.notEqual(recovery, expiredRecovery);
+  assert.equal(
+    (await request('POST', '/auth/restablecer', { token: recovery, password: changedPassword }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await request('POST', '/auth/login', { email: isolatedEmail, password: changedPassword }))
+      .status,
+    200,
+  );
+});
+
 test('Consentimiento y perfil mínimo; PIN débil y PII rechazados', async () => {
   const consent = await request(
     'POST',
@@ -619,6 +780,7 @@ test('Recuperación no enumera correos; cambio invalida sesiones y enlace', asyn
   const result = await request('POST', '/auth/login', { email, password: changedPassword });
   assert.equal(result.status, 200);
   bearer = result.body.accessToken;
+  refresh = result.cookie;
 });
 test('Una sesión adulta inactiva no permite acceso ni renovación', async () => {
   const claims = JSON.parse(Buffer.from(bearer.split('.')[1], 'base64url').toString());
@@ -627,10 +789,32 @@ test('Una sesión adulta inactiva no permite acceso ni renovación', async () =>
     [claims.sid],
   );
   assert.equal((await request('GET', '/auth/me', undefined, bearer)).status, 401);
+  assert.equal((await request('POST', '/auth/refresh', undefined, undefined, refresh)).status, 401);
   const result = await request('POST', '/auth/login', { email, password: changedPassword });
   assert.equal(result.status, 200);
   bearer = result.body.accessToken;
 });
+test('Cada rol administrativo exige MFA incluso sobre una sesión existente', async () => {
+  for (const role of ['EDITOR', 'REVISOR', 'ADMIN_PLATAFORMA']) {
+    await connection.execute('INSERT INTO iam_cuenta_rol (cuenta_id,rol_codigo) VALUES (?,?)', [
+      accountId,
+      role,
+    ]);
+    try {
+      const denied = await request('POST', '/auth/login', { email, password: changedPassword });
+      assert.equal(denied.status, 403, role);
+      assert.equal(denied.body.title, 'MFA_REQUERIDO', role);
+      assert.equal((await request('GET', '/auth/me', undefined, bearer)).status, 401, role);
+    } finally {
+      await connection.execute('DELETE FROM iam_cuenta_rol WHERE cuenta_id=? AND rol_codigo=?', [
+        accountId,
+        role,
+      ]);
+    }
+  }
+  assert.equal((await request('GET', '/auth/me', undefined, bearer)).status, 200);
+});
+
 test('MFA cifra el secreto, exige código y consume recuperación una vez', async () => {
   const configured = await request(
     'POST',

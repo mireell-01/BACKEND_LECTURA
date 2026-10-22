@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { StudentAccountUseCases } from './application/use-cases/student-account.use-cases';
 import { ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { DatabaseModule } from '../../platform/database/database.module';
@@ -36,15 +37,29 @@ import { PersonalDataController } from './interface/http/controllers/personal-da
   ],
   controllers: [AuthController, FamilyController, PersonalDataController],
   providers: [
+    {
+      provide: StudentAccountUseCases,
+      inject: [IamUnitOfWork, IdentitySecurity, SessionUseCases],
+      useFactory: (uow: IamUnitOfWork, security: IdentitySecurity, sessions: SessionUseCases) =>
+        new StudentAccountUseCases(uow, security, sessions),
+    },
     { provide: PersonalDataQueries, useClass: MysqlPersonalDataQueries },
     { provide: IamUnitOfWork, useClass: MysqlIamUnitOfWork },
     { provide: IdentitySecurity, useClass: NodeIdentitySecurity },
     { provide: SchoolIdentityContext, useClass: MysqlSchoolIdentityContext },
     {
       provide: AccountUseCases,
-      inject: [IamUnitOfWork, IdentitySecurity],
-      useFactory: (uow: IamUnitOfWork, security: IdentitySecurity) =>
-        new AccountUseCases(uow, security),
+      inject: [IamUnitOfWork, IdentitySecurity, ConfigService],
+      useFactory: (
+        uow: IamUnitOfWork,
+        security: IdentitySecurity,
+        config: ConfigService<Environment, true>,
+      ) =>
+        new AccountUseCases(
+          uow,
+          security,
+          config.get('IAM_REQUIRE_EMAIL_VERIFICATION', { infer: true }),
+        ),
     },
     {
       provide: SessionUseCases,

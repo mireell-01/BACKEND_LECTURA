@@ -1,5 +1,9 @@
 # Identidad, Consentimiento y Acceso — estado de implementación
 
+Seguimiento vigente: [matriz de aceptación del módulo 1](ACEPTACION_MODULO_1.md). El paso al módulo 2 depende de completar esa aceptación, incluidos Gmail y los recorridos del dispositivo.
+
+Revisión más reciente: [16 de octubre de 2026](REVISION_IAM_2026-10-16.md), con corrección de inactividad, 31 pruebas backend aprobadas y APK actualizada. Correo real y aceptación en teléfono siguen pendientes. Los resultados siguientes conservan la revisión del día 15.
+
 Actualización: 15 de octubre de 2026. Esta revisión sustituye los pendientes de desarrollo anteriores de IAM. No se ha iniciado el módulo Escuela.
 
 ## Alcance implementado

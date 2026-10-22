@@ -14,6 +14,7 @@ async function cycle() {
     timezone: 'Z',
   });
   try {
+    await connection.query("SET time_zone = '+00:00'");
     const exports = await processExports(connection);
     const erasures =
       process.env.IAM_ERASURE_ENABLED === 'true'

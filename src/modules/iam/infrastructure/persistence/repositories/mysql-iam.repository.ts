@@ -129,7 +129,7 @@ export class MysqlIamRepository extends IamRepository {
   async touchSession(id: string, now: Date): Promise<void> {
     await this.execute('UPDATE iam_refresh_token SET ultima_actividad_en=? WHERE id=?', [now, id]);
   }
-  async consent(id: string): Promise<Consent | null> {
+  async consent(id: string | null): Promise<Consent | null> {
     const [consent] = await this.rows<Consent>(
       'SELECT id,otorgante_id AS otorganteId,tipo,institucion_id AS institucionId,version_politica AS versionPolitica,medio,evidencia_uri AS evidenciaUri,revocado_en AS revocadoEn FROM iam_consentimiento WHERE id=? FOR UPDATE',
       [id],
@@ -156,7 +156,7 @@ export class MysqlIamRepository extends IamRepository {
   }
   async student(id: string): Promise<Student | null> {
     const [student] = await this.rows<Student>(
-      'SELECT id,alias,anio_nacimiento AS anioNacimiento,mes_nacimiento AS mesNacimiento,avatar_codigo AS avatarCodigo,pin_hash AS pinHash,responsable_principal_id AS responsablePrincipalId,consentimiento_id AS consentimientoId,intentos_pin AS intentosPin,bloqueado_hasta AS bloqueadoHasta,estado FROM iam_perfil_estudiante WHERE id=? FOR UPDATE',
+      'SELECT id,alias,usuario,password_hash AS passwordHash,edad_registro AS edadRegistro,anio_nacimiento AS anioNacimiento,mes_nacimiento AS mesNacimiento,avatar_codigo AS avatarCodigo,pin_hash AS pinHash,responsable_principal_id AS responsablePrincipalId,consentimiento_id AS consentimientoId,intentos_pin AS intentosPin,bloqueado_hasta AS bloqueadoHasta,estado FROM iam_perfil_estudiante WHERE id=? FOR UPDATE',
       [id],
     );
     return student ?? null;
@@ -172,6 +172,26 @@ export class MysqlIamRepository extends IamRepository {
       if (student) results.push(student);
     }
     return results;
+  }
+  async studentByUsername(usuario: string): Promise<Student | null> {
+    const [row] = await this.rows<{ id: string }>(
+      'SELECT id FROM iam_perfil_estudiante WHERE usuario=?',
+      [usuario],
+    );
+    return row ? this.student(row.id) : null;
+  }
+  async createStudentAccount(s: Student): Promise<void> {
+    await this.execute(
+      'INSERT INTO iam_perfil_estudiante (id,alias,avatar_codigo,usuario,password_hash,edad_registro) VALUES (?,?,?,?,?,?)',
+      [
+        s.id,
+        s.alias,
+        s.avatarCodigo,
+        s.usuario ?? null,
+        s.passwordHash ?? null,
+        s.edadRegistro ?? null,
+      ],
+    );
   }
   async createStudent(s: Student): Promise<void> {
     await this.execute(

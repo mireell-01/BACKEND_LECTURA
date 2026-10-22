@@ -163,6 +163,7 @@ async function main() {
     timezone: 'Z',
   });
   try {
+    await connection.query("SET time_zone = '+00:00'");
     console.info(await processExports(connection));
   } finally {
     await connection.end();

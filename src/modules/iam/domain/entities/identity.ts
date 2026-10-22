@@ -20,12 +20,15 @@ export interface Consent {
 export interface Student {
   id: string;
   alias: string;
-  anioNacimiento: number;
-  mesNacimiento: number;
+  anioNacimiento: number | null;
+  mesNacimiento: number | null;
   avatarCodigo: string;
-  pinHash: string;
-  responsablePrincipalId: string;
-  consentimientoId: string;
+  pinHash: string | null;
+  responsablePrincipalId: string | null;
+  consentimientoId: string | null;
+  usuario?: string | null;
+  passwordHash?: string | null;
+  edadRegistro?: number | null;
   intentosPin: number;
   bloqueadoHasta: Date | null;
   estado: 'ACTIVO' | 'SUSPENDIDO' | 'PENDIENTE_ELIMINACION';
@@ -40,7 +43,7 @@ export interface Session {
   venceEn: Date;
   revocadoEn: Date | null;
   ultimaActividadEn: Date;
-  contexto: 'ADULTO' | 'FAMILIA' | 'AULA';
+  contexto: 'ADULTO' | 'FAMILIA' | 'AULA' | 'ESTUDIANTE';
   mfaVerificada: boolean;
 }
 export interface ActionToken {

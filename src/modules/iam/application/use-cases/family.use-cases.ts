@@ -333,7 +333,7 @@ export class FamilyUseCases {
       const now = this.security.now();
       if (student.bloqueadoHasta && student.bloqueadoHasta > now)
         return new IamError('PIN_BLOQUEADO', 'Perfil bloqueado temporalmente', 423);
-      if (!(await this.security.verify(student.pinHash, input.pin))) {
+      if (!student.pinHash || !(await this.security.verify(student.pinHash, input.pin))) {
         const attempts = student.bloqueadoHasta ? 1 : student.intentosPin + 1;
         await repository.setPinState(
           student.id,

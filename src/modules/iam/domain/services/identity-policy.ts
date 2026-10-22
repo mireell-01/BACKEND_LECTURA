@@ -25,7 +25,7 @@ export function validatePassword(password: string): void {
   }
 }
 
-export function validatePin(pin: string, birthYear: number): void {
+export function validatePin(pin: string, birthYear: number | null): void {
   if (
     !/^\d{4}$/.test(pin) ||
     /^(\d)\1{3}$/.test(pin) ||

@@ -17,6 +17,7 @@ export class AccountUseCases {
   constructor(
     private readonly uow: IamUnitOfWork,
     private readonly security: IdentitySecurity,
+    private readonly requireEmailVerification = true,
   ) {}
 
   async register(input: {
@@ -42,24 +43,26 @@ export class AccountUseCases {
         nombre: input.nombre.trim(),
         email,
         passwordHash,
-        estado: 'PENDIENTE_VERIFICACION',
+        estado: this.requireEmailVerification ? 'PENDIENTE_VERIFICACION' : 'ACTIVA',
         roles: [input.rol],
       };
       await repository.createAdult(adult);
-      const token = this.security.opaque();
-      await repository.saveAction({
-        id: this.security.id(),
-        cuentaId: adult.id,
-        tipo: 'VERIFICAR_EMAIL',
-        tokenHash: this.security.digest(token),
-        venceEn: new Date(this.security.now().getTime() + 86400000),
-        usadoEn: null,
-      });
-      await repository.outbox(this.security.id(), adult.id, 'IAM_VERIFICAR_EMAIL', {
-        email,
-        token,
-        venceEn: '24h',
-      });
+      if (this.requireEmailVerification) {
+        const token = this.security.opaque();
+        await repository.saveAction({
+          id: this.security.id(),
+          cuentaId: adult.id,
+          tipo: 'VERIFICAR_EMAIL',
+          tokenHash: this.security.digest(token),
+          venceEn: new Date(this.security.now().getTime() + 86400000),
+          usadoEn: null,
+        });
+        await repository.outbox(this.security.id(), adult.id, 'IAM_VERIFICAR_EMAIL', {
+          email,
+          token,
+          venceEn: '24h',
+        });
+      }
       await repository.audit(
         adult.id,
         'ADULTO',

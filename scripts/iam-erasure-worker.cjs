@@ -126,6 +126,7 @@ async function main() {
     timezone: 'Z',
   });
   try {
+    await connection.query("SET time_zone = '+00:00'");
     console.info(
       await processErasures(connection, {
         retainAggregates: process.env.IAM_RETAIN_AGGREGATES !== 'false',
