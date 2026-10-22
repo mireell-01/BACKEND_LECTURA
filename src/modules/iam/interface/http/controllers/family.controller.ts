@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import { Actor } from '../../../domain/entities/identity';
 import { FamilyUseCases } from '../../../application/use-cases/family.use-cases';
-import { CreateConsentDto, CreateStudentDto, PinDto } from '../dto/iam.dto';
+import { CreateConsentDto, CreateStudentDto, LinkStudentAccountDto, PinDto } from '../dto/iam.dto';
 import { CurrentActor, IamAuthGuard } from '../guards/iam-auth.guard';
 
 @Controller()
@@ -38,6 +38,10 @@ export class FamilyController {
   @Get('estudiantes')
   students(@CurrentActor() actor: Actor) {
     return this.families.listStudents(actor);
+  }
+  @Post('estudiantes/vincular-cuenta')
+  linkStudentAccount(@CurrentActor() actor: Actor, @Body() input: LinkStudentAccountDto) {
+    return this.families.linkStudentAccount(actor, input);
   }
   @Post('estudiantes/:id/restablecer-pin')
   @HttpCode(204)

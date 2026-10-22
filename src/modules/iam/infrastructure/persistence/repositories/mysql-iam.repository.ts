@@ -1,4 +1,5 @@
 import { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import { randomUUID } from 'node:crypto';
 import {
   ActionToken,
   Adult,
@@ -179,6 +180,68 @@ export class MysqlIamRepository extends IamRepository {
       [usuario],
     );
     return row ? this.student(row.id) : null;
+  }
+  async linkStudentToAdult(studentId: string, adultId: string, consentId: string): Promise<void> {
+    const result = await this.execute(
+      "UPDATE iam_perfil_estudiante SET responsable_principal_id=?,consentimiento_id=? WHERE id=? AND responsable_principal_id IS NULL AND consentimiento_id IS NULL AND usuario IS NOT NULL AND edad_registro BETWEEN 6 AND 12 AND estado='ACTIVO'",
+      [adultId, consentId, studentId],
+    );
+    if (result.affectedRows !== 1) throw new Error('STUDENT_LINK_NOT_AVAILABLE');
+    await this.execute(
+      'INSERT INTO iam_vinculo_responsable (id,estudiante_id,cuenta_id,parentesco) VALUES (?,?,?,?)',
+      [randomUUID(), studentId, adultId, 'RESPONSABLE'],
+    );
+  }
+  async createStudentRecoveryToken(value: {
+    id: string;
+    studentId: string;
+    tokenHash: string;
+    expiresAt: Date;
+  }): Promise<void> {
+    await this.execute(
+      'INSERT INTO iam_token_recuperacion_estudiante (id,estudiante_id,token_hash,vence_en) VALUES (?,?,?,?)',
+      [value.id, value.studentId, value.tokenHash, value.expiresAt],
+    );
+  }
+  async invalidateStudentRecoveryTokens(studentId: string, now: Date): Promise<void> {
+    await this.execute(
+      'UPDATE iam_token_recuperacion_estudiante SET usado_en=? WHERE estudiante_id=? AND usado_en IS NULL',
+      [now, studentId],
+    );
+  }
+  async studentRecoveryToken(
+    tokenHash: string,
+  ): Promise<{ id: string; studentId: string; expiresAt: Date; usedAt: Date | null } | null> {
+    const [value] = await this.rows<{
+      id: string;
+      studentId: string;
+      expiresAt: Date;
+      usedAt: Date | null;
+    }>(
+      'SELECT id,estudiante_id AS studentId,vence_en AS expiresAt,usado_en AS usedAt FROM iam_token_recuperacion_estudiante WHERE token_hash=? FOR UPDATE',
+      [tokenHash],
+    );
+    return value ?? null;
+  }
+  async resetStudentPassword(
+    studentId: string,
+    passwordHash: string,
+    tokenId: string,
+    now: Date,
+  ): Promise<void> {
+    await this.execute(
+      "UPDATE iam_perfil_estudiante SET password_hash=? WHERE id=? AND estado='ACTIVO'",
+      [passwordHash, studentId],
+    );
+    await this.execute(
+      'UPDATE iam_token_recuperacion_estudiante SET usado_en=? WHERE id=? AND estudiante_id=? AND usado_en IS NULL',
+      [now, tokenId, studentId],
+    );
+    await this.execute(
+      'UPDATE iam_token_recuperacion_estudiante SET usado_en=? WHERE estudiante_id=? AND usado_en IS NULL',
+      [now, studentId],
+    );
+    await this.revokeStudentSessions(studentId, now);
   }
   async createStudentAccount(s: Student): Promise<void> {
     await this.execute(

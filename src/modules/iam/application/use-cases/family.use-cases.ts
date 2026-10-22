@@ -94,6 +94,59 @@ export class FamilyUseCases {
     });
   }
 
+  async linkStudentAccount(
+    actor: Actor,
+    input: { usuario: string; versionPolitica: string },
+  ): Promise<{ id: string; consentimientoId: string }> {
+    this.adult(actor);
+    if (!actor.roles.includes('FAMILIAR'))
+      throw new IamError('ACCESO_DENEGADO', 'Se requiere una cuenta familiar', 403);
+    const usuario = input.usuario.trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,30}$/.test(usuario) || !/^[A-Za-z0-9._-]{1,40}$/.test(input.versionPolitica))
+      throw new IamError(
+        'DATOS_INVALIDOS',
+        'Revise el nombre de usuario y la versión del consentimiento',
+        400,
+      );
+    return this.uow.run(async (repository) => {
+      const adult = await repository.adult(actor.id, true);
+      if (!adult || adult.estado !== 'ACTIVA' || !adult.roles.includes('FAMILIAR'))
+        throw new IamError('ACCESO_DENEGADO', 'Verifique el correo de la cuenta familiar', 403);
+      const student = await repository.studentByUsername(usuario);
+      if (
+        !student ||
+        student.estado !== 'ACTIVO' ||
+        student.edadRegistro === null ||
+        student.edadRegistro === undefined ||
+        student.edadRegistro < 6 ||
+        student.edadRegistro > 12
+      )
+        throw new IamError('NO_ENCONTRADO', 'No se puede vincular esa cuenta', 404);
+      if (student.responsablePrincipalId || student.consentimientoId)
+        throw new IamError('CUENTA_VINCULADA', 'La cuenta ya tiene un adulto responsable', 409);
+      const consent: Consent = {
+        id: this.security.id(),
+        otorganteId: actor.id,
+        tipo: 'PARENTAL',
+        institucionId: null,
+        versionPolitica: input.versionPolitica,
+        medio: 'APP_ANDROID',
+        evidenciaUri: `app://lectoaventura/consentimiento/${this.security.id()}`,
+        revocadoEn: null,
+      };
+      await repository.createConsent(consent);
+      await repository.linkStudentToAdult(student.id, actor.id, consent.id);
+      await repository.audit(
+        actor.id,
+        'ADULTO',
+        'ESTUDIANTE_VINCULADO_CON_CONSENTIMIENTO',
+        'iam_perfil_estudiante',
+        student.id,
+      );
+      return { id: student.id, consentimientoId: consent.id };
+    });
+  }
+
   async revokeConsent(actor: Actor, id: string): Promise<void> {
     this.adult(actor);
     await this.uow.run(async (repository) => {

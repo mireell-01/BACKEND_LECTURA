@@ -26,10 +26,27 @@ test('Correo usa fragmento, un solo destinatario y no admite URL insegura', () =
     ),
   );
 });
+test('Correo de recuperación del estudiante genera un enlace de un solo uso para el adulto', () => {
+  const token = 'b'.repeat(64);
+  const message = messageFor(
+    {
+      id: 'estudiante',
+      evento_tipo: 'IAM_RECUPERAR_PASSWORD_ESTUDIANTE',
+      payload: { email: 'responsable@example.test', token },
+    },
+    'http://127.0.0.1:3001/api/v1',
+    'LectoAventura <no-reply@lectoaventura.local>',
+  );
+  assert.equal(message.to.address, 'responsable@example.test');
+  assert.ok(message.text.includes(`/auth/enlace#restablecer-estudiante/${token}`));
+  assert.ok(message.subject.includes('Ayuda'));
+});
 test('Enlace de cuenta tiene JavaScript válido y no consume el token al abrir', () => {
   const page = accountLinkPage('nonce-prueba');
   const script = page.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1];
   assert.doesNotThrow(() => new Script(script));
   assert.ok(script.indexOf("form.addEventListener('submit'") < script.indexOf('await fetch'));
   assert.ok(script.includes('history.replaceState'));
+  assert.ok(script.includes('estudiante/restablecer'));
+  assert.ok(script.includes('studentReset?8:10'));
 });

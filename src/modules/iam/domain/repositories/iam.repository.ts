@@ -29,6 +29,23 @@ export abstract class IamRepository {
   abstract touchSession(id: string, now: Date): Promise<void>;
   abstract consent(id: string | null): Promise<Consent | null>;
   abstract studentByUsername(usuario: string): Promise<Student | null>;
+  abstract linkStudentToAdult(studentId: string, adultId: string, consentId: string): Promise<void>;
+  abstract createStudentRecoveryToken(value: {
+    id: string;
+    studentId: string;
+    tokenHash: string;
+    expiresAt: Date;
+  }): Promise<void>;
+  abstract invalidateStudentRecoveryTokens(studentId: string, now: Date): Promise<void>;
+  abstract studentRecoveryToken(
+    tokenHash: string,
+  ): Promise<{ id: string; studentId: string; expiresAt: Date; usedAt: Date | null } | null>;
+  abstract resetStudentPassword(
+    studentId: string,
+    passwordHash: string,
+    tokenId: string,
+    now: Date,
+  ): Promise<void>;
   abstract createStudentAccount(student: Student): Promise<void>;
   abstract consentsForAdult(id: string): Promise<Consent[]>;
   abstract createConsent(consent: Consent): Promise<void>;

@@ -19,14 +19,19 @@ function messageFor(event, baseUrl, from) {
   )
     throw new Error('PUBLIC_API_URL debe usar HTTPS, salvo localhost');
   const verify = event.evento_tipo === 'IAM_VERIFICAR_EMAIL';
-  if (!verify && event.evento_tipo !== 'IAM_RECUPERAR_PASSWORD')
+  const studentRecovery = event.evento_tipo === 'IAM_RECUPERAR_PASSWORD_ESTUDIANTE';
+  if (!verify && !studentRecovery && event.evento_tipo !== 'IAM_RECUPERAR_PASSWORD')
     throw new Error('Evento no admitido');
-  const action = verify ? 'verificar' : 'restablecer';
+  const action = verify ? 'verificar' : studentRecovery ? 'restablecer-estudiante' : 'restablecer';
   const link = `${url.href.replace(/\/$/, '')}/auth/enlace#${action}/${payload.token}`;
   return {
     from,
     to: { address: payload.email, name: '' },
-    subject: verify ? 'Verifica tu correo de LectoAventura' : 'Recupera tu acceso a LectoAventura',
+    subject: verify
+      ? 'Verifica tu correo de LectoAventura'
+      : studentRecovery
+        ? 'Ayuda para recuperar LectoAventura'
+        : 'Recupera tu acceso a LectoAventura',
     text: `LectoAventura\n\n${verify ? 'Confirma tu correo' : 'Establece una nueva contraseña'}: ${link}\n\nTambién puedes copiar este código en la aplicación:\n${payload.token}\n\nVigencia: ${verify ? '24 horas' : '30 minutos'}. Solo se puede usar una vez. Si no solicitaste esta acción, ignora este mensaje.`,
     messageId: `<${event.id}@lectoaventura.local>`,
     disableFileAccess: true,
@@ -41,7 +46,7 @@ async function deliverPending(connection, transport, config) {
     fallidos = 0;
   try {
     const [events] = await connection.query(
-      "SELECT id,evento_tipo,payload,intentos FROM admin_outbox_evento WHERE publicado_en IS NULL AND evento_tipo IN ('IAM_VERIFICAR_EMAIL','IAM_RECUPERAR_PASSWORD') AND (proximo_intento_en IS NULL OR proximo_intento_en<=UTC_TIMESTAMP(6)) ORDER BY creado_en LIMIT 20",
+      "SELECT id,evento_tipo,payload,intentos FROM admin_outbox_evento WHERE publicado_en IS NULL AND evento_tipo IN ('IAM_VERIFICAR_EMAIL','IAM_RECUPERAR_PASSWORD','IAM_RECUPERAR_PASSWORD_ESTUDIANTE') AND (proximo_intento_en IS NULL OR proximo_intento_en<=UTC_TIMESTAMP(6)) ORDER BY creado_en LIMIT 20",
     );
     for (const event of events) {
       try {
@@ -49,7 +54,9 @@ async function deliverPending(connection, transport, config) {
         const payload =
           typeof event.payload === 'string' ? JSON.parse(event.payload) : event.payload;
         const [valid] = await connection.execute(
-          'SELECT id FROM iam_token_accion WHERE token_hash=? AND usado_en IS NULL AND vence_en>UTC_TIMESTAMP(6)',
+          event.evento_tipo === 'IAM_RECUPERAR_PASSWORD_ESTUDIANTE'
+            ? 'SELECT id FROM iam_token_recuperacion_estudiante WHERE token_hash=? AND usado_en IS NULL AND vence_en>UTC_TIMESTAMP(6)'
+            : 'SELECT id FROM iam_token_accion WHERE token_hash=? AND usado_en IS NULL AND vence_en>UTC_TIMESTAMP(6)',
           [createHash('sha256').update(payload.token).digest('hex')],
         );
         if (valid.length) {
@@ -79,16 +86,27 @@ async function deliverPending(connection, transport, config) {
 }
 
 async function main() {
-  for (const name of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_FROM', 'PUBLIC_API_URL'])
+  for (const name of ['SMTP_HOST', 'SMTP_FROM', 'PUBLIC_API_URL'])
     if (!process.env[name]) throw new Error(`Falta configurar ${name}; no se envió ningún correo`);
   const port = Number(process.env.SMTP_PORT || 587);
-  if (![465, 587].includes(port)) throw new Error('SMTP_PORT debe ser 465 o 587');
+  const localMailpit =
+    port === 1025 &&
+    ['localhost', '127.0.0.1', '::1'].includes(process.env.SMTP_HOST) &&
+    ['development', 'test'].includes(process.env.NODE_ENV || '');
+  if (![465, 587].includes(port) && !localMailpit)
+    throw new Error(
+      'SMTP_PORT debe ser 465 o 587; 1025 solo se admite con Mailpit local en desarrollo o pruebas',
+    );
+  if (!localMailpit && (!process.env.SMTP_USER || !process.env.SMTP_PASSWORD))
+    throw new Error('Faltan credenciales SMTP');
   const transport = nodemailer.createTransport({
     host: process.env.SMTP_HOST,
     port,
     secure: port === 465,
-    requireTLS: true,
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD },
+    requireTLS: !localMailpit,
+    ...(localMailpit
+      ? {}
+      : { auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } }),
     connectionTimeout: 10000,
     greetingTimeout: 10000,
     socketTimeout: 15000,

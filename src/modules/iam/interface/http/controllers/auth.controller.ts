@@ -31,6 +31,8 @@ import {
   RecoverDto,
   RegisterDto,
   ResetPasswordDto,
+  StudentRecoveryRequestDto,
+  StudentRecoveryResetDto,
   StudentLoginDto,
   TokenDto,
 } from '../dto/iam.dto';
@@ -108,6 +110,22 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   registerStudent(@Body() input: StudentAccountRegisterDto) {
     return this.students.register(input);
+  }
+  @Post('estudiante/recuperar')
+  @HttpCode(202)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async recoverStudent(@Body() input: StudentRecoveryRequestDto) {
+    await this.students.requestPasswordRecovery(input);
+    return {
+      mensaje: 'Si la cuenta tiene un adulto responsable verificado, recibirá instrucciones.',
+    };
+  }
+  @Post('estudiante/restablecer')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async resetStudent(@Body() input: StudentRecoveryResetDto) {
+    await this.students.resetStudentPassword(input);
+    return { mensaje: 'Contraseña restablecida. Inicia sesión nuevamente.' };
   }
   @Post('estudiante/acceso')
   @HttpCode(200)

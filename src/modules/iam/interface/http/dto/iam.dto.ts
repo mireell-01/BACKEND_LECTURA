@@ -50,7 +50,28 @@ export class StudentAccountLoginDto {
 }
 export class StudentAccountRegisterDto extends StudentAccountLoginDto {
   @IsString() @Length(8, 128) declare password: string;
-  @IsInt() @Min(1) @Max(120) edad!: number;
+  @IsInt() @Min(6) @Max(12) edad!: number;
+}
+export class StudentRecoveryRequestDto {
+  @IsString()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @Matches(/^[a-z0-9_]{3,30}$/)
+  usuario!: string;
+}
+export class StudentRecoveryResetDto extends TokenDto {
+  @IsString() @Length(8, 128) password!: string;
+}
+export class LinkStudentAccountDto {
+  @IsString()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @Matches(/^[a-z0-9_]{3,30}$/)
+  usuario!: string;
+  @IsString() @Length(1, 40) versionPolitica!: string;
+  @Equals(true) aceptado!: boolean;
 }
 export class CreateConsentDto {
   @IsIn(['PARENTAL', 'INSTITUCIONAL']) tipo!: 'PARENTAL' | 'INSTITUCIONAL';
