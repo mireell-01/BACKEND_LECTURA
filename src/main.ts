@@ -6,9 +6,12 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { Environment } from './config/environment';
+import express from 'express';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
+  app.use(express.json({ limit: '400kb', strict: true }));
+  app.use(express.urlencoded({ extended: false, limit: '20kb' }));
   const config = app.get(ConfigService<Environment, true>);
   const host = config.get('HOST', { infer: true });
   const port = config.get('PORT', { infer: true });

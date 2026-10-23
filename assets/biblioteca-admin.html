@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="es">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>LectoAventura · Biblioteca</title>
+  <style>
+    body {
+      font: 16px system-ui;
+      background: #f2efff;
+      color: #251052;
+      margin: 0;
+      padding: 24px;
+    }
+    main {
+      max-width: 760px;
+      margin: auto;
+      background: white;
+      padding: 24px;
+      border-radius: 24px;
+      box-shadow: 0 8px 35px #38207020;
+    }
+    h1 {
+      color: #6428f5;
+    }
+    label {
+      display: block;
+      font-weight: 700;
+      margin: 14px 0 5px;
+    }
+    input,
+    select,
+    textarea {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 12px;
+      border: 1px solid #cfc3f3;
+      border-radius: 12px;
+      font: inherit;
+    }
+    textarea {
+      min-height: 115px;
+    }
+    button {
+      background: #6428f5;
+      color: white;
+      border: 0;
+      padding: 13px 18px;
+      border-radius: 24px;
+      font-weight: 700;
+      margin: 10px 6px 0 0;
+    }
+    small {
+      color: #705d98;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    #result {
+      white-space: pre-wrap;
+      background: #f6f3ff;
+      padding: 12px;
+      border-radius: 12px;
+      margin-top: 16px;
+    }
+    @media (max-width: 600px) {
+      .row {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+  <main>
+    <h1>📚 Biblioteca · herramienta editorial</h1>
+    <p>
+      Los tokens solo se usan en esta página mientras está abierta; no se guardan. El backend exige
+      sesión editorial con MFA. La publicación debe aprobarla un revisor distinto del autor.
+    </p>
+    <label>Token de editor (Bearer)</label><input id="editor" type="password" autocomplete="off" />
+    <div class="row">
+      <div><label>Título</label><input id="title" maxlength="160" /></div>
+      <div><label>Autor/a</label><input id="author" maxlength="160" /></div>
+    </div>
+    <div class="row">
+      <div>
+        <label>Edad</label
+        ><select id="range">
+          <option value="R1">6–7 años</option>
+          <option value="R2">8–9 años</option>
+          <option value="R3">10–12 años</option>
+        </select>
+      </div>
+      <div>
+        <label>Dificultad</label
+        ><select id="difficulty">
+          <option>1</option>
+          <option>2</option>
+          <option>3</option>
+          <option>4</option>
+          <option>5</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label>Temática</label
+        ><input id="theme" maxlength="80" placeholder="Amistad, naturaleza…" />
+      </div>
+      <div>
+        <label>Tipo de texto</label
+        ><select id="type">
+          <option>CUENTO</option>
+          <option>HISTORIETA</option>
+          <option>POEMA</option>
+          <option>CIENTIFICO</option>
+          <option>INFORMATIVO</option>
+          <option>INSTRUCTIVO</option>
+        </select>
+      </div>
+    </div>
+    <label>Habilidad lectora objetivo</label
+    ><select id="skill">
+      <option value="LIT">Comprensión literal</option>
+      <option value="INF">Inferencias</option>
+      <option value="VOC">Vocabulario</option>
+      <option value="CRI">Pensamiento crítico</option>
+      <option value="ARG">Argumentación</option>
+    </select>
+    <label>Licencia o autorización de uso del texto e imágenes</label
+    ><input
+      id="license"
+      maxlength="255"
+      placeholder="Indica la licencia o autorización correspondiente"
+      required
+    /><label>Texto del cuento (separa párrafos con una línea vacía)</label
+    ><textarea id="story" required></textarea> <label>Portada (se optimiza como WebP ≤200 KB)</label
+    ><input id="cover" type="file" accept="image/*" /><label>Texto alternativo de la portada</label
+    ><input id="alt" maxlength="500" /><label>Ilustraciones adicionales</label
+    ><input id="images" type="file" accept="image/*" multiple />
+    <label>Mision del mundo (opcional)</label>
+    <select id="mission">
+      <option value="">Sin vincular a una mision</option>
+    </select>
+    <small
+      >Si corresponde, selecciona la mision para incluir el cuento en la pantalla Mundos.</small
+    >
+    <button id="draft">Guardar borrador</button
+    ><button id="review" disabled>Enviar a revisión</button>
+    <hr />
+    <label>Token de revisor distinto (Bearer)</label
+    ><input id="reviewer" type="password" autocomplete="off" /><button id="publish" disabled>
+      Publicar versión en revisión
+    </button>
+    <div id="result" role="status">Completa el formulario para crear un borrador.</div>
+  </main>
+  <script>
+    const api = location.origin + '/api/v1',
+      el = (id) => document.getElementById(id),
+      out = el('result');
+    let versionId = null;
+    el('editor').addEventListener('change', async () => {
+      try {
+        const r = await fetch(api + '/biblioteca/admin/misiones', {
+          headers: { Authorization: 'Bearer ' + el('editor').value.trim() },
+        });
+        if (!r.ok) throw Error('Verifica la sesion editorial y MFA.');
+        const data = await r.json(),
+          select = el('mission');
+        select.replaceChildren(new Option('Sin vincular a una mision', ''));
+        for (const m of data.misiones) select.add(new Option(m.mundo + ' - ' + m.titulo, m.id));
+        out.textContent = 'Misiones disponibles: ' + data.misiones.length;
+      } catch (e) {
+        out.textContent = e.message;
+      }
+    });
+    async function json(url, token, data) {
+      const r = await fetch(api + url, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw Error(j.message || 'No se pudo completar la solicitud');
+      return j;
+    }
+    async function toWebp(file) {
+      const img = new Image(),
+        url = URL.createObjectURL(file);
+      try {
+        await new Promise((ok, no) => {
+          img.onload = ok;
+          img.onerror = no;
+          img.src = url;
+        });
+        const scale = Math.min(1, 1200 / Math.max(img.width, img.height)),
+          c = document.createElement('canvas');
+        c.width = Math.round(img.width * scale);
+        c.height = Math.round(img.height * scale);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        let q = 0.82,
+          b = await new Promise((ok) => c.toBlob(ok, 'image/webp', q));
+        while (b && b.size > 195000 && q > 0.35) {
+          q -= 0.08;
+          b = await new Promise((ok) => c.toBlob(ok, 'image/webp', q));
+        }
+        if (!b || b.size > 200000) throw Error('La imagen no se pudo reducir a 200 KB');
+        return await new Promise((ok, no) => {
+          const r = new FileReader();
+          r.onload = () => ok({ base64: r.result, textAlternativo: '' });
+          r.onerror = no;
+          r.readAsDataURL(b);
+        });
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    el('draft').onclick = async () => {
+      try {
+        const token = el('editor').value.trim();
+        if (!token) throw Error('Ingresa el token del editor.');
+        const paragraphs = el('story')
+          .value.split(/\n\s*\n/)
+          .map((x) => x.trim())
+          .filter(Boolean);
+        let imagen;
+        if (el('cover').files[0]) {
+          imagen = await toWebp(el('cover').files[0]);
+          imagen.textoAlternativo = el('alt').value.trim();
+        }
+        const d = await json('/biblioteca/admin/borradores', token, {
+          titulo: el('title').value,
+          autor: el('author').value,
+          rangoEdad: el('range').value,
+          dificultad: Number(el('difficulty').value),
+          tematica: el('theme').value,
+          tipoTexto: el('type').value,
+          habilidad: el('skill').value,
+          misionId: el('mission').value || undefined,
+          licencia: el('license').value,
+          parrafos,
+          imagen,
+        });
+        versionId = d.versionId;
+        el('review').disabled = false;
+        el('publish').disabled = false;
+        out.textContent = 'Borrador creado. Versión: ' + versionId;
+        for (const f of el('images').files) {
+          const im = await toWebp(f);
+          im.textoAlternativo =
+            prompt('Describe esta ilustración para lectores que usan accesibilidad:') || '';
+          await json('/biblioteca/admin/' + versionId + '/ilustraciones', token, im);
+        }
+        if (el('images').files.length) out.textContent += '\nIlustraciones agregadas.';
+      } catch (e) {
+        out.textContent = e.message;
+      }
+    };
+    el('review').onclick = async () => {
+      try {
+        const r = await json(
+          '/biblioteca/admin/' + versionId + '/revision',
+          el('editor').value.trim(),
+          {},
+        );
+        out.textContent = 'En revisión. ' + r.versionId;
+      } catch (e) {
+        out.textContent = e.message;
+      }
+    };
+    el('publish').onclick = async () => {
+      try {
+        if (!versionId) throw Error('Primero guarda un borrador.');
+        const r = await json(
+          '/biblioteca/admin/' + versionId + '/publicar',
+          el('reviewer').value.trim(),
+          {},
+        );
+        out.textContent = 'Publicado: ' + r.versionId + '\nLa historia aparecerá en la biblioteca.';
+      } catch (e) {
+        out.textContent = e.message;
+      }
+    };
+  </script>
+</html>

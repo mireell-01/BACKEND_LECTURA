@@ -24,7 +24,13 @@
     "iam:erase": "node scripts/iam-erasure-worker.cjs",
     "iam:jobs": "node scripts/iam-jobs.cjs --watch",
     "test": "npm run build && node --test test/unit/*.test.cjs",
-    "test:e2e": "npm run build && node --test test/e2e/*.test.cjs"
+    "test:e2e": "npm run build && node --test test/e2e/*.test.cjs",
+    "test:library:integration": "node scripts/test-library-api.cjs",
+    "test:library:db-state": "node scripts/verify-library-db-separation.cjs",
+    "test:library:admin": "node scripts/test-library-admin.cjs",
+    "test:library:phone-demo": "node scripts/seed-phone-demo.cjs",
+    "test:library:link-demo": "node scripts/link-demo-stories.cjs",
+    "test:library:illustration": "node scripts/add-demo-illustration.cjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

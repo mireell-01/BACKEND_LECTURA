@@ -1,0 +1,417 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  NotFoundException,
+  Param,
+  Post,
+  Query,
+  Res,
+  ServiceUnavailableException,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import { Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { DatabaseService } from '../../platform/database/database.service';
+import { Actor } from '../iam/domain/entities/identity';
+import { CurrentActor, IamAuthGuard } from '../iam/interface/http/guards/iam-auth.guard';
+import { RowDataPacket } from 'mysql2/promise';
+
+const storage = resolve(process.cwd(), 'storage', 'library');
+const range = (age: number) => (age <= 7 ? 'R1' : age <= 9 ? 'R2' : 'R3');
+const uuid = () => randomUUID();
+const isEditor = (actor: Actor) =>
+  actor.tipo === 'ADULTO' &&
+  actor.mfaVerificada &&
+  actor.roles.some((r) => ['EDITOR', 'ADMIN_PLATAFORMA'].includes(r));
+const isReviewer = (actor: Actor) =>
+  actor.tipo === 'ADULTO' &&
+  actor.mfaVerificada &&
+  actor.roles.some((r) => ['REVISOR', 'ADMIN_PLATAFORMA'].includes(r));
+
+@Controller('biblioteca')
+export class BibliotecaController {
+  constructor(private readonly db: DatabaseService) {}
+  private metadataCapability?: Promise<boolean>;
+
+  private supportsCatalogMigration(): Promise<boolean> {
+    this.metadataCapability ??= this.db.pool
+      .query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS total FROM information_schema.columns WHERE table_schema=DATABASE() AND
+       ((table_name='contenido_version_lectura' AND column_name='autor_credito') OR (table_name='contenido_recurso' AND column_name='uso'))`,
+      )
+      .then(([rows]) => Number(rows[0]?.total) === 2);
+    return this.metadataCapability;
+  }
+
+  @Get()
+  async list(
+    @Query('edad') edad?: string,
+    @Query('dificultad') dificultad?: string,
+    @Query('tema') tema?: string,
+    @Query('tipo') tipo?: string,
+    @Query('habilidad') habilidad?: string,
+    @Query('cursor') cursor?: string,
+  ) {
+    const age = edad === undefined ? undefined : Number(edad);
+    const difficulty = dificultad === undefined ? undefined : Number(dificultad);
+    if (age !== undefined && (!Number.isInteger(age) || age < 6 || age > 12))
+      throw new BadRequestException('edad debe estar entre 6 y 12');
+    if (
+      difficulty !== undefined &&
+      (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5)
+    )
+      throw new BadRequestException('dificultad debe estar entre 1 y 5');
+    if (cursor !== undefined && !/^[0-9a-f-]{36}$/i.test(cursor))
+      throw new BadRequestException('cursor inválido');
+    const where = ["v.estado='PUBLICADO'"];
+    const params: unknown[] = [];
+    if (age !== undefined) {
+      where.push('v.rango_edad=?');
+      params.push(range(age));
+    }
+    if (difficulty !== undefined) {
+      where.push('v.dificultad=?');
+      params.push(difficulty);
+    }
+    if (tema) {
+      where.push('v.tematica LIKE ?');
+      params.push(`%${tema.slice(0, 80)}%`);
+    }
+    if (tipo) {
+      where.push('v.tipo_texto=?');
+      params.push(tipo.slice(0, 30));
+    }
+    if (habilidad) {
+      where.push(
+        'EXISTS (SELECT 1 FROM contenido_version_habilidad h WHERE h.version_id=v.id AND h.habilidad=?)',
+      );
+      params.push(habilidad.slice(0, 3));
+    }
+    if (cursor) {
+      where.push('v.id>?');
+      params.push(cursor);
+    }
+    const hasMetadata = await this.supportsCatalogMigration();
+    const authorColumn = hasMetadata ? 'v.autor_credito' : "'Equipo LectoAventura'";
+    const coverFilter = hasMetadata ? " AND r.uso='PORTADA'" : '';
+    const [rows] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT v.id AS versionId,v.lectura_id AS id,v.titulo,${authorColumn} AS autor,v.rango_edad AS rangoEdad,v.dificultad,v.tematica,v.tipo_texto AS tipoTexto,
+       (SELECT r.uri FROM contenido_recurso r WHERE r.version_id=v.id AND r.tipo='IMAGEN'${coverFilter} ORDER BY r.id LIMIT 1) AS portada
+       FROM contenido_version_lectura v WHERE ${where.join(' AND ')} ORDER BY v.id LIMIT 101`,
+      params,
+    );
+    const cuentos = rows.slice(0, 100);
+    return {
+      cuentos,
+      siguienteCursor: rows.length > 100 ? (cuentos[cuentos.length - 1]?.versionId ?? null) : null,
+    };
+  }
+
+  @Get('admin')
+  async admin(@Res() response: Response) {
+    response
+      .type('html')
+      .send(await readFile(resolve(process.cwd(), 'assets', 'biblioteca-admin.html'), 'utf8'));
+  }
+
+  @Get('admin/misiones')
+  @UseGuards(IamAuthGuard)
+  async missions(@CurrentActor() actor: Actor) {
+    requireRole(isEditor(actor));
+    const [rows] = await this.db.pool.query<RowDataPacket[]>(
+      'SELECT mi.id,mi.titulo,m.nombre AS mundo FROM aventura_mision mi JOIN aventura_mundo m ON m.id=mi.mundo_id ORDER BY m.orden,mi.orden LIMIT 200',
+    );
+    return { misiones: rows };
+  }
+
+  @Get(':versionId')
+  async detail(@Param('versionId') versionId: string) {
+    const hasMetadata = await this.supportsCatalogMigration();
+    const authorColumn = hasMetadata ? 'autor_credito' : "'Equipo LectoAventura'";
+    const usageColumn = hasMetadata ? 'uso' : "'ILUSTRACION'";
+    const [versions] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT id AS versionId,lectura_id AS id,titulo,${authorColumn} AS autor,rango_edad AS rangoEdad,dificultad,tematica,tipo_texto AS tipoTexto
+       FROM contenido_version_lectura WHERE id=? AND estado='PUBLICADO'`,
+      [versionId],
+    );
+    if (!versions[0]) throw new NotFoundException('Cuento no encontrado');
+    const [sentences] = await this.db.pool.query<RowDataPacket[]>(
+      'SELECT parrafo,orden,texto FROM contenido_oracion WHERE version_id=? ORDER BY parrafo,orden',
+      [versionId],
+    );
+    const paragraphMap = new Map<number, string[]>();
+    for (const sentence of sentences) {
+      const paragraph = Number(sentence.parrafo);
+      const content = paragraphMap.get(paragraph) ?? [];
+      content.push(sentence.texto as string);
+      paragraphMap.set(paragraph, content);
+    }
+    const [images] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT uri AS url,texto_alternativo AS textoAlternativo,${usageColumn} AS uso FROM contenido_recurso WHERE version_id=? AND tipo='IMAGEN' ORDER BY id`,
+      [versionId],
+    );
+    return {
+      ...versions[0],
+      parrafos: [...paragraphMap.values()].map((paragraph) => paragraph.join(' ')),
+      imagenes: images,
+    };
+  }
+
+  @Get('imagenes/:file')
+  async image(@Param('file') file: string, @Res() response: Response) {
+    if (!/^[0-9a-f-]{36}\.webp$/i.test(file)) throw new NotFoundException();
+    const uri = `/biblioteca/imagenes/${file}`;
+    const [rows] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT r.id FROM contenido_recurso r JOIN contenido_version_lectura v ON v.id=r.version_id WHERE r.uri=? AND r.tipo='IMAGEN' AND v.estado='PUBLICADO' LIMIT 1`,
+      [uri],
+    );
+    if (!rows.length) throw new NotFoundException();
+    try {
+      response.setHeader('Content-Type', 'image/webp');
+      response.setHeader('Cache-Control', 'public, max-age=3600');
+      response.send(await readFile(join(storage, file)));
+    } catch {
+      throw new NotFoundException();
+    }
+  }
+
+  @Post('admin/borradores')
+  @UseGuards(IamAuthGuard)
+  async draft(@CurrentActor() actor: Actor, @Body() body: DraftInput) {
+    requireRole(isEditor(actor));
+    await this.requireCatalogMigration();
+    if (
+      !body ||
+      typeof body.titulo !== 'string' ||
+      body.titulo.trim().length < 3 ||
+      body.titulo.length > 160 ||
+      typeof body.autor !== 'string' ||
+      body.autor.trim().length < 2 ||
+      body.autor.length > 160 ||
+      !['R1', 'R2', 'R3'].includes(body.rangoEdad) ||
+      !Number.isInteger(body.dificultad) ||
+      body.dificultad < 1 ||
+      body.dificultad > 5 ||
+      typeof body.tematica !== 'string' ||
+      body.tematica.length > 80 ||
+      !Array.isArray(body.parrafos) ||
+      !body.parrafos.length ||
+      body.parrafos.length > 100 ||
+      body.parrafos.some((p) => typeof p !== 'string' || !p.trim() || p.length > 5000) ||
+      typeof body.licencia !== 'string' ||
+      !body.licencia.trim() ||
+      body.licencia.length > 255
+    )
+      throw new BadRequestException(
+        'Revisa título, autor, edad, dificultad, temática, licencia y párrafos.',
+      );
+    const type = body.tipoTexto || 'CUENTO';
+    const [adult] = await this.db.pool.query<RowDataPacket[]>(
+      "SELECT id FROM iam_cuenta_adulta WHERE id=? AND estado='ACTIVA'",
+      [actor.id],
+    );
+    if (!adult.length) throw new UnauthorizedException();
+    const [types] = await this.db.pool.query<RowDataPacket[]>(
+      'SELECT codigo FROM contenido_tipo_texto WHERE codigo=?',
+      [type],
+    );
+    if (!types.length) throw new BadRequestException('Tipo de texto inválido.');
+    const skill = body.habilidad || 'LIT';
+    const [skills] = await this.db.pool.query<RowDataPacket[]>(
+      'SELECT codigo FROM contenido_habilidad WHERE codigo=?',
+      [skill],
+    );
+    if (!skills.length) throw new BadRequestException('Habilidad objetivo inválida.');
+    if (body.misionId) {
+      if (!/^[0-9a-f-]{36}$/i.test(body.misionId))
+        throw new BadRequestException('Misión inválida.');
+      const [missions] = await this.db.pool.query<RowDataPacket[]>(
+        'SELECT id FROM aventura_mision WHERE id=?',
+        [body.misionId],
+      );
+      if (!missions.length) throw new BadRequestException('La misión seleccionada ya no existe.');
+    }
+    const connection = await this.db.pool.getConnection();
+    const readingId = uuid(),
+      versionId = uuid();
+    try {
+      await connection.beginTransaction();
+      await connection.query('INSERT INTO contenido_lectura (id,autor_id) VALUES (?,?)', [
+        readingId,
+        actor.id,
+      ]);
+      await connection.query(
+        `INSERT INTO contenido_version_lectura (id,lectura_id,numero,autor_id,titulo,autor_credito,rango_edad,dificultad,tematica,tipo_texto,licencia,estado)
+        VALUES (?,?,1,?,?,?,?,?,?,?,?,'BORRADOR')`,
+        [
+          versionId,
+          readingId,
+          actor.id,
+          body.titulo.trim(),
+          body.autor.trim(),
+          body.rangoEdad,
+          body.dificultad,
+          body.tematica.trim(),
+          type,
+          body.licencia.trim(),
+        ],
+      );
+      await connection.query(
+        'INSERT INTO contenido_version_habilidad (version_id,habilidad) VALUES (?,?)',
+        [versionId, skill],
+      );
+      for (let i = 0; i < body.parrafos.length; i++)
+        await connection.query(
+          'INSERT INTO contenido_oracion (id,version_id,orden,parrafo,texto) VALUES (?,?,?,?,?)',
+          [uuid(), versionId, i + 1, i + 1, body.parrafos[i]!.trim()],
+        );
+      await connection.query(
+        `INSERT INTO contenido_actividad (id,version_id,momento,tipo,orden,instrucciones) VALUES (?,?, 'DESPUES','PREDICCION',1,'Conversen sobre qué aprendió el personaje.')`,
+        [uuid(), versionId],
+      );
+      if (body.misionId) {
+        const [next] = await connection.query<RowDataPacket[]>(
+          'SELECT COALESCE(MAX(orden),0)+1 AS orden FROM aventura_mision_lectura WHERE mision_id=?',
+          [body.misionId],
+        );
+        await connection.query(
+          'INSERT INTO aventura_mision_lectura (mision_id,lectura_id,orden) VALUES (?,?,?)',
+          [body.misionId, readingId, next[0]!.orden],
+        );
+      }
+      if (body.imagen) await this.saveImage(connection, versionId, body.imagen, 'PORTADA');
+      await connection.commit();
+      return { id: readingId, versionId, estado: 'BORRADOR' };
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  @Post('admin/:versionId/revision')
+  @UseGuards(IamAuthGuard)
+  async submit(@CurrentActor() actor: Actor, @Param('versionId') id: string) {
+    requireRole(isEditor(actor));
+    await this.requireCatalogMigration();
+    const [result] = await this.db.pool.execute(
+      "UPDATE contenido_version_lectura SET estado='EN_REVISION' WHERE id=? AND autor_id=? AND estado='BORRADOR'",
+      [id, actor.id],
+    );
+    if (!(result as { affectedRows: number }).affectedRows)
+      throw new BadRequestException('No existe el borrador o no te pertenece.');
+    return { versionId: id, estado: 'EN_REVISION' };
+  }
+
+  @Post('admin/:versionId/publicar')
+  @UseGuards(IamAuthGuard)
+  async publish(@CurrentActor() actor: Actor, @Param('versionId') id: string) {
+    requireRole(isReviewer(actor));
+    await this.requireCatalogMigration();
+    const [result] = await this.db.pool.execute(
+      "UPDATE contenido_version_lectura SET estado='PUBLICADO',revisor_id=? WHERE id=? AND estado='EN_REVISION' AND autor_id<>?",
+      [actor.id, id, actor.id],
+    );
+    if (!(result as { affectedRows: number }).affectedRows)
+      throw new BadRequestException(
+        'Publicación rechazada: se requiere revisión independiente y cumplir reglas editoriales.',
+      );
+    return { versionId: id, estado: 'PUBLICADO' };
+  }
+
+  @Post('admin/:versionId/ilustraciones')
+  @UseGuards(IamAuthGuard)
+  async illustration(
+    @CurrentActor() actor: Actor,
+    @Param('versionId') id: string,
+    @Body() body: ImageInput,
+  ) {
+    requireRole(isEditor(actor));
+    await this.requireCatalogMigration();
+    const [versions] = await this.db.pool.query<RowDataPacket[]>(
+      "SELECT id FROM contenido_version_lectura WHERE id=? AND autor_id=? AND estado='BORRADOR'",
+      [id, actor.id],
+    );
+    if (!versions.length) throw new NotFoundException('Borrador no encontrado.');
+    const connection = await this.db.pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const uri = await this.saveImage(connection, id, body, 'ILUSTRACION');
+      await connection.commit();
+      return { url: uri };
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  private async saveImage(
+    connection: import('mysql2/promise').PoolConnection,
+    versionId: string,
+    image: ImageInput,
+    uso: 'PORTADA' | 'ILUSTRACION',
+  ) {
+    if (
+      !image ||
+      typeof image.base64 !== 'string' ||
+      typeof image.textoAlternativo !== 'string' ||
+      !image.textoAlternativo.trim() ||
+      image.textoAlternativo.length > 500 ||
+      image.base64.length > 280000
+    )
+      throw new BadRequestException('Imagen inválida o texto alternativo faltante.');
+    const bytes = Buffer.from(image.base64.replace(/^data:image\/webp;base64,/i, ''), 'base64');
+    if (
+      !bytes.length ||
+      bytes.length > 200000 ||
+      !bytes.subarray(0, 4).equals(Buffer.from('RIFF')) ||
+      bytes.subarray(8, 12).toString() !== 'WEBP'
+    )
+      throw new BadRequestException('Usa una imagen WebP de hasta 200 KB.');
+    await mkdir(storage, { recursive: true });
+    const file = `${uuid()}.webp`;
+    await writeFile(join(storage, file), bytes, { flag: 'wx' });
+    const uri = `/biblioteca/imagenes/${file}`;
+    await connection.query(
+      `INSERT INTO contenido_recurso (id,version_id,tipo,uso,uri,texto_alternativo,bytes,mime) VALUES (?,?,'IMAGEN',?,?,?,?,'image/webp')`,
+      [uuid(), versionId, uso, uri, image.textoAlternativo.trim(), bytes.length],
+    );
+    return uri;
+  }
+
+  private async requireCatalogMigration(): Promise<void> {
+    if (!(await this.supportsCatalogMigration()))
+      throw new ServiceUnavailableException(
+        'El esquema de Biblioteca aún no está habilitado en esta base de datos.',
+      );
+  }
+}
+
+interface ImageInput {
+  base64: string;
+  textoAlternativo: string;
+}
+interface DraftInput {
+  titulo: string;
+  autor: string;
+  rangoEdad: 'R1' | 'R2' | 'R3';
+  dificultad: number;
+  tematica: string;
+  tipoTexto?: string;
+  licencia: string;
+  habilidad?: string;
+  misionId?: string;
+  parrafos: string[];
+  imagen?: ImageInput;
+}
+function requireRole(ok: boolean): void {
+  if (!ok) throw new UnauthorizedException('Se requiere cuenta editorial con MFA.');
+}
