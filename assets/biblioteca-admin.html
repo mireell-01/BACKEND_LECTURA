@@ -147,6 +147,74 @@
     >
     <button id="draft">Guardar borrador</button
     ><button id="review" disabled>Enviar a revisión</button>
+    <details>
+      <summary>Actividades de lectura del borrador</summary>
+      <p>
+        Guarda primero el borrador. Agrega preguntas antes, durante y después de leer. Las claves
+        solo se usan en el servidor para corregir.
+      </p>
+      <label>Momento</label
+      ><select id="activityMoment">
+        <option>ANTES</option>
+        <option>DURANTE</option>
+        <option>DESPUES</option>
+      </select>
+      <label>Modalidad</label
+      ><select id="activityMode">
+        <option>SELECCION</option>
+        <option>ESCRITURA</option>
+        <option>ORDENAMIENTO</option>
+        <option>EVIDENCIA</option>
+      </select>
+      <label>Habilidad</label
+      ><select id="activitySkill">
+        <option>LIT</option>
+        <option>INF</option>
+        <option>VOC</option>
+        <option>CRI</option>
+        <option>ARG</option>
+      </select>
+      <label>Pregunta</label><textarea id="activityQuestion" maxlength="1000"></textarea>
+      <label>Instrucciones</label
+      ><input
+        id="activityInstructions"
+        maxlength="1000"
+        value="Piensa con calma. Puedes volver al texto."
+      />
+      <label>Opciones (una por línea; para selección u ordenamiento)</label
+      ><textarea id="activityOptions"></textarea>
+      <label
+        >Números de opciones correctas, separados por comas; en ordenamiento, escribe la secuencia
+        completa</label
+      ><input id="activityKeys" placeholder="1,3 o 2,1,3" />
+      <label>Anclaje para DURANTE (número de oración)</label
+      ><input id="activityAnchor" type="number" min="1" />
+      <label>Oraciones de evidencia (números separados por comas)</label
+      ><input id="activityEvidence" />
+      <label>Pistas progresivas (tres líneas, sin revelar la respuesta)</label
+      ><textarea id="activityHints"></textarea>
+      <small
+        >P1: indica dónde volver. P2: orienta la búsqueda en el párrafo resaltado. P3: reformula la
+        pregunta, sin copiar opciones ni indicar su posición. Revisión pedagógica obligatoria antes
+        de publicar.</small
+      >
+      <label
+        >Párrafo de apoyo para pistas (obligatorio en preguntas cerradas DESPUES; en DURANTE se usa
+        el anclaje si se deja vacío)</label
+      >
+      <input id="activityHintParagraph" type="number" min="1" />
+      <label>Explicación modelada (se muestra tras agotar los intentos)</label
+      ><textarea id="activityExplanation" maxlength="2000"></textarea>
+      <label
+        ><input id="activityDefend" type="checkbox" style="width: auto" /> Solicitar que defienda su
+        respuesta</label
+      >
+      <label>Para 6–7 años: razones para elegir (una por línea; la primera es la mejor)</label
+      ><textarea id="activityReasons"></textarea>
+      <button id="activityLoad">Mostrar oraciones del borrador</button
+      ><button id="activitySave">Guardar pregunta</button>
+      <pre id="activityText" style="white-space: pre-wrap"></pre>
+    </details>
     <hr />
     <label>Token de revisor distinto (Bearer)</label
     ><input id="reviewer" type="password" autocomplete="off" /><button id="publish" disabled>
@@ -159,6 +227,71 @@
       el = (id) => document.getElementById(id),
       out = el('result');
     let versionId = null;
+    const lines = (id) =>
+      el(id)
+        .value.split(/\r?\n/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+    const numbers = (id) =>
+      el(id).value.trim()
+        ? el(id)
+            .value.split(',')
+            .map((x) => Number(x.trim()))
+        : [];
+    el('activityLoad').onclick = async () => {
+      try {
+        if (!versionId) throw Error('Guarda primero el borrador.');
+        const r = await fetch(api + '/biblioteca/admin/' + versionId + '/actividades', {
+          headers: { Authorization: 'Bearer ' + el('editor').value.trim() },
+        });
+        if (!r.ok)
+          throw Error(
+            'No se pudo consultar el borrador. Verifica el editor y que siga como borrador.',
+          );
+        const data = await r.json();
+        el('activityText').textContent =
+          data.oraciones.map((x) => x.orden + '. ' + x.texto).join('\n\n') +
+          '\n\nPreguntas guardadas: ' +
+          data.actividades.length;
+      } catch (e) {
+        out.textContent = e.message;
+      }
+    };
+    el('activitySave').onclick = async () => {
+      const button = el('activitySave');
+      button.disabled = true;
+      try {
+        if (!versionId) throw Error('Guarda primero el borrador.');
+        const mode = el('activityMode').value;
+        await json('/biblioteca/admin/' + versionId + '/actividades', el('editor').value.trim(), {
+          momento: el('activityMoment').value,
+          modalidad: mode,
+          habilidad: el('activitySkill').value,
+          enunciado: el('activityQuestion').value,
+          instrucciones: el('activityInstructions').value,
+          explicacion: el('activityExplanation').value,
+          opciones: lines('activityOptions'),
+          correctas: mode === 'SELECCION' ? numbers('activityKeys').map((x) => x - 1) : undefined,
+          ordenCorrecto:
+            mode === 'ORDENAMIENTO' ? numbers('activityKeys').map((x) => x - 1) : undefined,
+          evidencias: mode === 'EVIDENCIA' ? numbers('activityEvidence') : undefined,
+          anclajeOrden: Number(el('activityAnchor').value) || undefined,
+          parrafoPista: Number(el('activityHintParagraph').value) || undefined,
+          pistas: lines('activityHints'),
+          defender: el('activityDefend').checked,
+          justificaciones: lines('activityReasons'),
+          justificacionCorrecta: 0,
+        });
+        out.textContent =
+          'Pregunta guardada en el borrador. Puedes agregar otra o enviarlo a revisión.';
+        el('activityQuestion').value = '';
+        await el('activityLoad').onclick();
+      } catch (e) {
+        out.textContent = e.message;
+      } finally {
+        button.disabled = false;
+      }
+    };
     el('editor').addEventListener('change', async () => {
       try {
         const r = await fetch(api + '/biblioteca/admin/misiones', {
@@ -181,7 +314,7 @@
         body: JSON.stringify(data),
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw Error(j.message || 'No se pudo completar la solicitud');
+      if (!r.ok) throw Error(j.detail || j.message || 'No se pudo completar la solicitud');
       return j;
     }
     async function toWebp(file) {

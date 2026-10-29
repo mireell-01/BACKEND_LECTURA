@@ -20,6 +20,7 @@ import { DatabaseService } from '../../platform/database/database.service';
 import { Actor } from '../iam/domain/entities/identity';
 import { CurrentActor, IamAuthGuard } from '../iam/interface/http/guards/iam-auth.guard';
 import { RowDataPacket } from 'mysql2/promise';
+import { segmentStory } from './domain/story-segmentation';
 
 const storage = resolve(process.cwd(), 'storage', 'library');
 const range = (age: number) => (age <= 7 ? 'R1' : age <= 9 ? 'R2' : 'R3');
@@ -210,6 +211,12 @@ export class BibliotecaController {
       throw new BadRequestException(
         'Revisa título, autor, edad, dificultad, temática, licencia y párrafos.',
       );
+    let sentences: ReturnType<typeof segmentStory>;
+    try {
+      sentences = segmentStory(body.parrafos);
+    } catch {
+      throw new BadRequestException('El cuento debe tener entre 1 y 400 oraciones.');
+    }
     const type = body.tipoTexto || 'CUENTO';
     const [adult] = await this.db.pool.query<RowDataPacket[]>(
       "SELECT id FROM iam_cuenta_adulta WHERE id=? AND estado='ACTIVA'",
@@ -265,10 +272,10 @@ export class BibliotecaController {
         'INSERT INTO contenido_version_habilidad (version_id,habilidad) VALUES (?,?)',
         [versionId, skill],
       );
-      for (let i = 0; i < body.parrafos.length; i++)
+      for (const sentence of sentences)
         await connection.query(
           'INSERT INTO contenido_oracion (id,version_id,orden,parrafo,texto) VALUES (?,?,?,?,?)',
-          [uuid(), versionId, i + 1, i + 1, body.parrafos[i]!.trim()],
+          [uuid(), versionId, sentence.orden, sentence.parrafo, sentence.texto],
         );
       await connection.query(
         `INSERT INTO contenido_actividad (id,version_id,momento,tipo,orden,instrucciones) VALUES (?,?, 'DESPUES','PREDICCION',1,'Conversen sobre qué aprendió el personaje.')`,

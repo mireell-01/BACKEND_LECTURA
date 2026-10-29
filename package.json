@@ -7,6 +7,11 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "reading:setup-test": "node scripts/setup-interactive-test-db.cjs",
+    "reading:seed-test": "node scripts/seed-interactive-test.cjs",
+    "reading:start-test": "node scripts/start-interactive-test.cjs",
+    "test:reading:integration": "node scripts/test-interactive-api.cjs",
+    "test:reading:authoring": "node scripts/test-interactive-authoring.cjs",
     "build": "nest build",
     "start": "nest start",
     "start:dev": "nest start --watch",

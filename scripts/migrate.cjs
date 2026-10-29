@@ -1,18 +1,26 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const mysql = require('mysql2/promise');
+const requestedDatabase = process.env.DB_NAME;
 require('dotenv').config({ quiet: true });
 
 async function main() {
+  if (!requestedDatabase || !/^bd_lectura_(?:mod[23]_)?test_[a-zA-Z0-9_]+$/.test(requestedDatabase))
+    throw new Error(
+      'Defina DB_NAME explícitamente con una base aislada de pruebas. La base activa no está permitida.',
+    );
   const connection = await mysql.createConnection({
     host: process.env.DB_HOST || '127.0.0.1',
     port: Number(process.env.DB_PORT || 3306),
     user: process.env.DB_USER || 'root',
     password: process.env.DB_PASSWORD || '',
-    database: process.env.DB_NAME || 'bd_lectura',
+    database: requestedDatabase,
     timezone: 'Z',
   });
   try {
+    const [[selected]] = await connection.query('SELECT DATABASE() AS name');
+    if (selected.name !== requestedDatabase) throw new Error('Destino SQL inesperado.');
+    console.log('Destino de migraciones verificado: ' + selected.name);
     await connection.query("SET time_zone='+00:00'");
     await connection.query(
       'CREATE TABLE IF NOT EXISTS backend_migrations (nombre VARCHAR(180) PRIMARY KEY, aplicada_en DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB',
