@@ -1,6 +1,6 @@
 # Módulo 6: Aventura y gamificación
 
-Actualizado el 03/11/2026.
+Actualizado el 04/11/2026.
 
 ## Recorrido y reglas implementadas
 
@@ -8,7 +8,7 @@ Actualizado el 03/11/2026.
 - Al cerrar una lectura se actualizan misión/mundo, puntos y racha en la misma transacción que guarda la finalización.
 - Respuestas correctas, aciertos tras pista y subidas de nivel CNEB generan asientos idempotentes; el tope diario no impide guardar la lectura.
 - `GET /api/v1/yo/pasaporte` devuelve nivel, lecturas terminadas, puntos, racha, insignias otorgadas y mundos completados.
-- Cuando una regla de insignia define `tipo: MUNDO_COMPLETADO` y el código del mundo, la sincronización la otorga solo al cumplir las misiones y maestría requeridas; la inserción es idempotente. No hay definiciones cargadas en la base de exposición, así que esta función todavía no muestra insignias al usuario.
+- Cuando una regla de insignia define `tipo: MUNDO_COMPLETADO` y el código del mundo, la sincronización la otorga solo al cumplir las misiones y maestría requeridas; la inserción es idempotente. La base aislada ahora tiene cinco reglas técnicas etiquetadas como DEMO; no son insignias pedagógicamente aprobadas para uso real.
 - `GET /api/v1/yo/reto-del-dia` elige una actividad por fecha de Lima, habilidad más débil y edad registrada. `POST /api/v1/yo/reto-del-dia/respuestas` corrige en el servidor y completa el reto solo con respuesta correcta.
 - Android consulta mapa, pasaporte y reto con la sesión IAM del estudiante.
 
@@ -20,15 +20,15 @@ La sección «Misiones de aventura» de `/api/v1/biblioteca/admin` permite a edi
 - `POST /api/v1/biblioteca/admin/misiones` crea una misión; admite opcionalmente una lista de cuentos publicados.
 - `POST /api/v1/biblioteca/admin/misiones/:missionId/lecturas` agrega un cuento publicado a la misión sin duplicarlo.
 
-La consulta de solo lectura del 03/11/2026 confirmó cuatro cuentos publicados en la copia de exposición; cada uno incluye actividades para las cinco habilidades. M1 usa tres de ellos en la misión técnica. M2–M5 no tienen misiones ni cuentos vinculados. Reutilizar esas cuatro lecturas para poblar quince misiones haría que la finalización de un cuento completara varias misiones a la vez, así que no sirve para demostrar una progresión diferenciada.
+El 04/11/2026 se cargaron en la base de exposición 14 cuentos y misiones sintéticos distintos, distribuidos 2/3/3/3/3 entre M1–M5; cada misión tiene su propio cuento, una pregunta y una habilidad compatible con su mundo. La verificación también confirmó cinco reglas de insignia DEMO. El contenido lleva una licencia que indica que es sintético, no validado pedagógicamente y no apto para estudiantes reales.
 
-El catálogo base define cinco mundos y el parámetro establece tres misiones completadas para avanzar; no incluye misiones editoriales aprobadas. La copia mod3 de integración tiene una misión sintética con tres cuentos, únicamente para comprobar el recorrido técnico. La herramienta habilita administrarlas, pero el contenido todavía debe seleccionarse y asociarse antes de aceptar el recorrido.
+El catálogo base define cinco mundos y el parámetro establece tres misiones completadas para avanzar; el contenido sintético cargado sirve para demostrar esa progresión, pero no reemplaza las propuestas editoriales pendientes de revisión docente. El fixture base de integración conserva una misión técnica independiente con tres cuentos.
 
 ## Pendientes de aceptación
 
-- El catálogo SQL no incluye misión/lectura cargadas para los cinco mundos. Cada mundo necesita al menos tres misiones con cuentos y actividades publicadas que correspondan a sus habilidades.
+- Para una exposición ya hay al menos tres misiones técnicas por mundo en la base aislada. Para uso con estudiantes reales, siguen pendientes la selección y aprobación pedagógica de cuentos, preguntas, misiones y reglas de insignia.
 - Hay una propuesta de 15 misiones, tres por mundo, marcada como borrador en `../../PROPUESTA_MISIONES_AVENTURA_REVISION_PEDAGOGICA.md`; cuentos y objetivos requieren revisión antes de cargarse.
-- Hay una [propuesta de cinco insignias de mundo](../../PROPUESTA_INSIGNIAS_AVENTURA_REVISION_PEDAGOGICA.md), marcada como borrador para revisión. La lógica técnica de otorgamiento ya está implementada y probada, pero no hay definiciones cargadas ni insignias activas; el pasaporte muestra únicamente las insignias existentes.
+- Hay una [propuesta de cinco insignias de mundo](../../PROPUESTA_INSIGNIAS_AVENTURA_REVISION_PEDAGOGICA.md), marcada como borrador para revisión. La lógica técnica de otorgamiento está implementada y probada; las cinco reglas de demo están cargadas únicamente en la base aislada y no autorizan uso real.
 - Diagnóstico ya implementa el inicio y la ubicación. Hay preguntas R2 sintéticas en la copia aislada de integración, pero el banco editorial para exposición sigue pendiente de aprobación.
 - ADB no detecta el teléfono, por lo que falta la aceptación visual integrada.
 
@@ -36,9 +36,12 @@ El catálogo base define cinco mundos y el parámetro establece tres misiones co
 
 - `npm run check` y `npm test` pasan; las 55 pruebas unitarias del backend están aprobadas.
 - `test-library-admin.cjs` pasó en `bd_lectura_mod3_test_20261024`: catálogo, alta con lectura compatible, vínculo idempotente, rechazo de lectura no publicada y rollback. La prueba editorial de `bd_lectura_mod2_test_20261022` también pasó; el entorno de pruebas quedó restaurado.
-- El 03/11/2026 pasaron 16 validaciones HTTP integradas en `bd_lectura_mod3_test_20261024`, incluida la misión demo con sus tres lecturas completadas, el pasaporte y el progreso persistido. El fixture elimina asociaciones ajenas a esos tres cuentos y fija su orden antes de recorrerlo.
+- El 03/11/2026 pasaron 16 validaciones HTTP integradas en `bd_lectura_mod3_test_20261024`, incluida la misión base con sus tres lecturas completadas, el pasaporte y el progreso persistido. El fixture elimina asociaciones ajenas a esos tres cuentos y fija su orden antes de recorrerlo.
 - `test:adventure:badges` pasó: no otorga por ubicación diagnóstica, otorga tras cumplir las condiciones del mundo y no duplica insignias al repetir la sincronización. La prueba usa una transacción que revierte sus fixtures.
-- La integración escolar pasó otras 13 validaciones en la misma instancia aislada. MariaDB y las API se detuvieron después; no se consultó ni modificó `bd_lectura`.
+- La integración escolar pasó otras 13 validaciones en la misma instancia aislada. MariaDB y las API se habían detenido después de esas pruebas; el 04/11 se volvieron a iniciar con el lanzador aislado y continúan disponibles para la aceptación manual.
+- El 04/11 pasaron `demo:validate-expo-adventure` (14 historias, balance 2/3/3/3/3 y pistas sin respuesta literal), `demo:seed-expo-adventure` y `demo:verify-expo-adventure`. El sembrador valida base, puerto, datadir y API antes de escribir; la verificación confirma 14 misiones/cuentos y cinco reglas de insignia técnicas DEMO.
+- El 04/11 pasaron `demo:verify-expo-accounts` (estudiante, familia, progreso vinculado y docente), `demo:verify-expo-admin` (MFA y permisos) y `test:adventure:badges` (otorgamiento e idempotencia; fixtures revertidos).
 - Android: `:app:assembleDebug` y `:app:lintDebug` terminaron con `BUILD SUCCESSFUL` usando el JDK 17 y el SDK instalados; lint reportó 11 advertencias y ningún error. `:data:testDebugUnitTest` pasó con 46 pruebas.
 - No se consultó ni modificó `bd_lectura`.
 - APK integrado actual para la exposición: `../../ENTREGA_EXPO_20261103/LectoAventura-expo.apk`; SHA-256 `ca72b095bd025812174b00cf70597b22ab0ddd0bea8f7085b2c90899427d611c`. Usa `127.0.0.1:3000` con el reenvío ADB del iniciador. Los APK de diagnóstico y de Módulo 6 de noviembre 2 son checkpoints anteriores.
+- No se consultó ni modificó `bd_lectura`. La aceptación visual en un celular sigue pendiente porque `adb devices -l` no enumera el dispositivo.

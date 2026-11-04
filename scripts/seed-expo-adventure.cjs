@@ -555,7 +555,7 @@ async function main() {
             tematica: story.theme,
             tipoTexto: 'CUENTO',
             habilidad: story.skill,
-            licencia,
+            licencia: license,
             parrafos: story.paragraphs,
           },
           tokens.author,
