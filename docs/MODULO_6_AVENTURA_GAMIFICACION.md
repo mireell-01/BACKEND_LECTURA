@@ -41,4 +41,4 @@ El catálogo base define cinco mundos y el parámetro establece tres misiones co
 - La integración escolar pasó otras 13 validaciones en la misma instancia aislada. MariaDB y las API se detuvieron después; no se consultó ni modificó `bd_lectura`.
 - Android: `:app:assembleDebug` y `:app:lintDebug` terminaron con `BUILD SUCCESSFUL` usando el JDK 17 y el SDK instalados; lint reportó 11 advertencias y ningún error. `:data:testDebugUnitTest` pasó con 46 pruebas.
 - No se consultó ni modificó `bd_lectura`.
-- APK integrado actual para la exposición: `../../ENTREGA_EXPO_20261103/LectoAventura-expo.apk`; SHA-256 `a5576830aa995338ea6eb0a61c03e45ee5ca66807fd9eb64108060b46dea0931`. Usa `127.0.0.1:3000` con el reenvío ADB del iniciador. Los APK de diagnóstico y de Módulo 6 de noviembre 2 son checkpoints anteriores.
+- APK integrado actual para la exposición: `../../ENTREGA_EXPO_20261103/LectoAventura-expo.apk`; SHA-256 `ca72b095bd025812174b00cf70597b22ab0ddd0bea8f7085b2c90899427d611c`. Usa `127.0.0.1:3000` con el reenvío ADB del iniciador. Los APK de diagnóstico y de Módulo 6 de noviembre 2 son checkpoints anteriores.
