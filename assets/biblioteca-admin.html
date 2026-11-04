@@ -65,6 +65,28 @@
       border-radius: 12px;
       margin-top: 16px;
     }
+    .bank-candidate {
+      border: 1px solid #d9cff3;
+      border-radius: 16px;
+      padding: 14px;
+      margin: 12px 0;
+    }
+    .bank-candidate p {
+      white-space: pre-wrap;
+    }
+    .bank-summary {
+      background: #f6f3ff;
+      border-radius: 12px;
+      padding: 12px;
+      margin: 12px 0;
+    }
+    .mission-summary {
+      white-space: pre-wrap;
+      background: #f6f3ff;
+      border-radius: 12px;
+      padding: 12px;
+      margin: 12px 0;
+    }
     @media (max-width: 600px) {
       .row {
         grid-template-columns: 1fr;
@@ -221,6 +243,65 @@
       Publicar versión en revisión
     </button>
     <div id="result" role="status">Completa el formulario para crear un borrador.</div>
+    <hr />
+    <section aria-labelledby="diagnosticBankTitle">
+      <h2 id="diagnosticBankTitle">Banco del diagnóstico inicial</h2>
+      <p>
+        Revisa preguntas publicadas por otra persona. Al activarlas confirmas su adecuación
+        pedagógica para el rango y la habilidad indicados. Se requiere token de revisor con MFA.
+      </p>
+      <div class="row">
+        <div>
+          <label for="bankRange">Rango de edad</label>
+          <select id="bankRange">
+            <option value="R1">R1 · 6–7 años · 2 preguntas por habilidad</option>
+            <option value="R2">R2 · 8–9 años · 3 preguntas por habilidad</option>
+            <option value="R3">R3 · 10–12 años · 3 preguntas por habilidad</option>
+          </select>
+        </div>
+        <div>
+          <label>&nbsp;</label>
+          <button id="bankLoad">Revisar preguntas y cobertura</button>
+        </div>
+      </div>
+      <div id="bankMessage" role="status" aria-live="polite"></div>
+      <div id="bankSummary" class="bank-summary"></div>
+      <div id="bankCandidates"></div>
+    </section>
+    <hr />
+    <section aria-labelledby="missionAdminTitle">
+      <h2 id="missionAdminTitle">Misiones de aventura</h2>
+      <p>
+        Crea misiones y vincula cuentos publicados. Cada cuento debe tener actividades de una
+        habilidad que corresponda al mundo. Para cerrar un mundo se necesitan al menos tres
+        misiones.
+      </p>
+      <div class="row">
+        <div>
+          <label for="missionAdminWorld">Mundo</label>
+          <select id="missionAdminWorld"></select>
+        </div>
+        <div>
+          <label for="missionAdminTitle">Nombre de la misión</label>
+          <input id="missionAdminTitle" maxlength="160" />
+        </div>
+      </div>
+      <button id="missionCreate">Crear misión</button>
+      <div class="row">
+        <div>
+          <label for="missionAdminMission">Misión</label>
+          <select id="missionAdminMission"></select>
+        </div>
+        <div>
+          <label for="missionAdminReading">Cuento publicado</label>
+          <select id="missionAdminReading"></select>
+        </div>
+      </div>
+      <button id="missionAttach">Agregar cuento a la misión</button>
+      <div id="missionAdminStatus" class="mission-summary" role="status" aria-live="polite">
+        Ingresa el token de editor con MFA y vuelve a cargar la página.
+      </div>
+    </section>
   </main>
   <script>
     const api = location.origin + '/api/v1',
@@ -238,6 +319,199 @@
             .value.split(',')
             .map((x) => Number(x.trim()))
         : [];
+    async function bankRequest(path, options = {}) {
+      const token = el('reviewer').value.trim();
+      if (!token) throw Error('Ingresa el token del revisor con MFA.');
+      const r = await fetch(api + path, {
+        ...options,
+        headers: { Authorization: 'Bearer ' + token, ...(options.headers || {}) },
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw Error(data.detail || data.message || 'No se pudo consultar el banco.');
+      return data;
+    }
+    function appendText(parent, tag, text) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      parent.append(node);
+      return node;
+    }
+    el('bankLoad').onclick = async () => {
+      const button = el('bankLoad');
+      button.disabled = true;
+      el('bankMessage').textContent = 'Consultando cobertura y preguntas publicadas…';
+      el('bankSummary').replaceChildren();
+      el('bankCandidates').replaceChildren();
+      try {
+        const rango = el('bankRange').value;
+        const [coverage, result] = await Promise.all([
+          bankRequest('/diagnosticos/admin/banco/estado'),
+          bankRequest('/diagnosticos/admin/banco/candidatos?rango=' + encodeURIComponent(rango)),
+        ]);
+        const rangeStatus = coverage.rangos.find((item) => item.rangoEdad === rango);
+        appendText(
+          el('bankSummary'),
+          'strong',
+          rango +
+            ' · cobertura activa · ' +
+            rangeStatus.habilidades
+              .map((skill) => skill.nombre + ': ' + skill.activos + '/' + skill.necesarios)
+              .join(' · '),
+        );
+        const candidates = result.candidatos || [];
+        el('bankMessage').textContent = candidates.length
+          ? 'Preguntas disponibles para revisión: ' + candidates.length
+          : 'No hay preguntas publicadas elegibles de otro autor en este rango.';
+        for (const candidate of candidates) {
+          const card = document.createElement('article');
+          card.className = 'bank-candidate';
+          appendText(
+            card,
+            'strong',
+            candidate.titulo + ' · ' + candidate.habilidad + ' · ' + candidate.rangoEdad,
+          );
+          appendText(card, 'p', candidate.enunciado);
+          appendText(card, 'small', candidate.instrucciones);
+          const list = document.createElement('ul');
+          for (const option of candidate.opciones) appendText(list, 'li', option.texto);
+          card.append(list);
+          const button = document.createElement('button');
+          button.textContent = candidate.activo ? 'Desactivar del banco' : 'Aprobar y activar';
+          button.onclick = async () => {
+            button.disabled = true;
+            try {
+              const action = candidate.activo ? 'desactivar' : 'activar';
+              await bankRequest(
+                '/diagnosticos/admin/banco/items/' + candidate.itemId + '/' + action,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: '{}',
+                },
+              );
+              await el('bankLoad').onclick();
+            } catch (error) {
+              el('bankMessage').textContent = error.message;
+              button.disabled = false;
+            }
+          };
+          card.append(button);
+          el('bankCandidates').append(card);
+        }
+      } catch (error) {
+        el('bankMessage').textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    };
+    async function loadMissionCatalog() {
+      const token = el('editor').value.trim();
+      if (!token) throw Error('Ingresa el token del editor con MFA.');
+      const r = await fetch(api + '/biblioteca/admin/catalogo-misiones', {
+        headers: { Authorization: 'Bearer ' + token },
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok)
+        throw Error(data.detail || data.message || 'No se pudo cargar el catálogo de misiones.');
+      const worldSelect = el('missionAdminWorld');
+      worldSelect.replaceChildren();
+      for (const world of data.mundos || []) {
+        worldSelect.add(
+          new Option(
+            world.nombre + ' · ' + world.totalMisiones + '/' + world.minimoMisiones + ' misiones',
+            world.id,
+          ),
+        );
+      }
+      const missionSelect = el('missionAdminMission');
+      missionSelect.replaceChildren();
+      for (const mission of data.misiones || []) {
+        const world = (data.mundos || []).find((item) => item.id === mission.mundoId);
+        missionSelect.add(
+          new Option(
+            (world ? world.nombre + ' · ' : '') +
+              mission.titulo +
+              ' (' +
+              mission.totalLecturas +
+              ' cuentos)',
+            mission.id,
+          ),
+        );
+      }
+      const readingSelect = el('missionAdminReading');
+      readingSelect.replaceChildren();
+      for (const reading of data.lecturas || []) {
+        readingSelect.add(
+          new Option(
+            reading.titulo +
+              ' · ' +
+              reading.rangoEdad +
+              ' · ' +
+              (reading.habilidades || 'sin habilidad'),
+            reading.lecturaId,
+          ),
+        );
+      }
+      el('missionAdminStatus').textContent = (data.mundos || [])
+        .map((world) => {
+          const missions = (data.misiones || []).filter((item) => item.mundoId === world.id);
+          return (
+            world.nombre +
+            ': ' +
+            world.totalMisiones +
+            '/' +
+            world.minimoMisiones +
+            ' misiones' +
+            (missions.length
+              ? '\n  ' +
+                missions
+                  .map((item) => item.titulo + ' · ' + item.totalLecturas + ' cuentos')
+                  .join('\n  ')
+              : '')
+          );
+        })
+        .join('\n');
+      return data;
+    }
+    el('missionCreate').onclick = async () => {
+      const button = el('missionCreate');
+      button.disabled = true;
+      try {
+        const result = await json('/biblioteca/admin/misiones', el('editor').value.trim(), {
+          mundoId: el('missionAdminWorld').value,
+          titulo: el('missionAdminTitle').value,
+        });
+        el('missionAdminTitle').value = '';
+        const catalog = await loadMissionCatalog();
+        const draftMission = el('mission');
+        draftMission.replaceChildren(new Option('Sin vincular a una misión', ''));
+        for (const mission of catalog.misiones || [])
+          draftMission.add(new Option(mission.mundo + ' · ' + mission.titulo, mission.id));
+        draftMission.value = result.id;
+      } catch (error) {
+        el('missionAdminStatus').textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    };
+    el('missionAttach').onclick = async () => {
+      const button = el('missionAttach');
+      button.disabled = true;
+      try {
+        if (!el('missionAdminMission').value) throw Error('Crea o selecciona una misión.');
+        if (!el('missionAdminReading').value) throw Error('No hay cuentos publicados elegibles.');
+        await json(
+          '/biblioteca/admin/misiones/' + el('missionAdminMission').value + '/lecturas',
+          el('editor').value.trim(),
+          { lecturaId: el('missionAdminReading').value },
+        );
+        await loadMissionCatalog();
+      } catch (error) {
+        el('missionAdminStatus').textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    };
     el('activityLoad').onclick = async () => {
       try {
         if (!versionId) throw Error('Guarda primero el borrador.');
@@ -302,6 +576,7 @@
           select = el('mission');
         select.replaceChildren(new Option('Sin vincular a una mision', ''));
         for (const m of data.misiones) select.add(new Option(m.mundo + ' - ' + m.titulo, m.id));
+        await loadMissionCatalog();
         out.textContent = 'Misiones disponibles: ' + data.misiones.length;
       } catch (e) {
         out.textContent = e.message;

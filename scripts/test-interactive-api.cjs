@@ -1,7 +1,6 @@
 const assert = require('node:assert/strict');
 const { randomUUID: uuid, randomBytes, createHash } = require('node:crypto');
 const jwt = require('jsonwebtoken');
-const mysql = require('mysql2/promise');
 const { connect, database, base, source, verifyApi } = require('./interactive-test-config.cjs');
 let validations = 0;
 const answerTimes = [],
@@ -10,17 +9,12 @@ function pass(message) {
   validations++;
   console.log('PASS ' + message);
 }
-async function activeFingerprint() {
-  const c = await mysql.createConnection({
-    host: process.env.DB_HOST || '127.0.0.1',
-    port: Number(process.env.DB_PORT || 3306),
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || '',
-    database: 'bd_lectura',
-  });
+async function sourceFingerprint() {
+  const c = await connect(source);
   try {
     const [tables] = await c.query(
-      "SELECT TABLE_NAME name FROM information_schema.TABLES WHERE TABLE_SCHEMA='bd_lectura' AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME",
+      "SELECT TABLE_NAME name FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME",
+      [source],
     );
     const checks = [];
     for (const t of tables) {
@@ -29,35 +23,87 @@ async function activeFingerprint() {
       checks.push(r[0]);
     }
     const [columns] = await c.query(
-      "SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='bd_lectura' ORDER BY TABLE_NAME,ORDINAL_POSITION",
+      'SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ORDER BY TABLE_NAME,ORDINAL_POSITION',
+      [source],
     );
-    return createHash('sha256').update(JSON.stringify({ checks, columns })).digest('hex');
+    const [[published]] = await c.query(
+      "SELECT COUNT(*) total FROM contenido_version_lectura WHERE estado='PUBLICADO'",
+    );
+    return {
+      fingerprint: createHash('sha256').update(JSON.stringify({ checks, columns })).digest('hex'),
+      published: Number(published.total),
+    };
   } finally {
     await c.end();
   }
 }
 async function main() {
   await verifyApi();
-  const original = await activeFingerprint(),
+  const original = await sourceFingerprint(),
     c = await connect();
-  const tokens = [];
+  const tokens = [],
+    students = [];
   try {
     const [[db]] = await c.query('SELECT DATABASE() name');
     assert.equal(db.name, database);
     assert.equal(new URL(base).port, '3018');
+    const missionId = '71000000-0000-7000-8000-000000000001';
+    const demoTitles = [
+      'La semilla que quería conocer el bosque',
+      'El faro de las luciérnagas',
+      'El mapa del río brillante',
+    ];
+    const [demoStories] = await c.execute(
+      `SELECT DISTINCT lectura_id AS lecturaId,titulo
+       FROM contenido_version_lectura
+       WHERE estado='PUBLICADO' AND titulo IN (?,?,?)
+       ORDER BY FIELD(titulo,?,?,?)`,
+      [...demoTitles, ...demoTitles],
+    );
+    assert.equal(demoStories.length, 3, 'La misión de integración requiere sus tres cuentos demo.');
+    const [[demoMission]] = await c.execute(
+      `SELECT mi.id FROM aventura_mision mi
+       JOIN aventura_mundo mo ON mo.id=mi.mundo_id
+       WHERE mi.id=? AND mi.titulo='Cuentos para explorar' AND mo.codigo='M1'`,
+      [missionId],
+    );
+    assert.ok(demoMission, 'Falta la misión de integración del mundo M1.');
+    await c.beginTransaction();
+    try {
+      await c.execute('DELETE FROM aventura_mision_lectura WHERE mision_id=?', [missionId]);
+      for (const [index, story] of demoStories.entries()) {
+        await c.execute(
+          'INSERT INTO aventura_mision_lectura(mision_id,lectura_id,orden) VALUES (?,?,?)',
+          [missionId, story.lecturaId, index + 1],
+        );
+      }
+      await c.commit();
+    } catch (error) {
+      await c.rollback();
+      throw error;
+    }
     const adult = uuid(),
-      consent = uuid();
+      consent = uuid(),
+      familySessionId = uuid();
     await c.query(
       "INSERT INTO iam_cuenta_adulta(id,nombre,email,password_hash,estado,email_verificado_en) VALUES (?,'Adulto ficticio de integración',?,'!no-login-test','ACTIVA',UTC_TIMESTAMP(6))",
       [adult, adult + '@example.invalid'],
     );
+    await c.query("INSERT INTO iam_cuenta_rol(cuenta_id,rol_codigo) VALUES (?,'FAMILIAR')", [
+      adult,
+    ]);
     await c.query(
       "INSERT INTO iam_consentimiento(id,otorgante_id,tipo,version_politica,medio,evidencia_uri) VALUES (?,?,'PARENTAL','TEST-M3','PRUEBA AISLADA','test-fixture://modulo3')",
       [consent, adult],
     );
+    await c.query(
+      "INSERT INTO iam_refresh_token(id,cuenta_id,token_hash,vence_en,ultima_actividad_en,contexto,mfa_verificada) VALUES (?,?,?,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 30 MINUTE),UTC_TIMESTAMP(6),'ADULTO',FALSE)",
+      [familySessionId, adult, createHash('sha256').update(randomBytes(32)).digest('hex')],
+    );
     for (let i = 0; i < 2; i++) {
       const student = uuid(),
         sid = uuid();
+      students.push(student);
       await c.query(
         "INSERT INTO iam_perfil_estudiante(id,alias,avatar_codigo,responsable_principal_id,consentimiento_id,usuario,password_hash,edad_registro,estado) VALUES (?,'Lector ficticio','BUHO',?,?,?,'!no-login-test',8,'ACTIVO')",
         [student, adult, consent, 'm3_' + student.replaceAll('-', '').slice(0, 16)],
@@ -75,10 +121,21 @@ async function main() {
         }),
       );
     }
+    tokens.push(
+      jwt.sign({ sub: adult, sid: familySessionId, tipo: 'ADULTO' }, process.env.JWT_SECRET, {
+        algorithm: 'HS256',
+        expiresIn: '15m',
+        issuer: 'lectoaventura',
+        audience: 'lectoaventura-app',
+      }),
+    );
     async function req(method, path, body, expected = 200, who = 0) {
       const started = performance.now();
       const measure =
-        path.endsWith('/respuestas') && expected === 201 && !measuredKeys.has(body.idempotencyKey);
+        path.startsWith('/sesiones-lectura/') &&
+        path.endsWith('/respuestas') &&
+        expected === 201 &&
+        !measuredKeys.has(body.idempotencyKey);
       if (measure) measuredKeys.add(body.idempotencyKey);
       const r = await fetch(base + path, {
         method,
@@ -93,10 +150,59 @@ async function main() {
       assert.equal(
         r.status,
         expected,
-        method + ' ' + path + ' HTTP ' + r.status + ' esperado ' + expected,
+        method +
+          ' ' +
+          path +
+          ' HTTP ' +
+          r.status +
+          ' esperado ' +
+          expected +
+          '; respuesta=' +
+          JSON.stringify(value),
       );
       return value;
     }
+    await req('GET', '/yo/perfil-lector', undefined, 401, null);
+    const emptyProfile = await req('GET', '/yo/perfil-lector');
+    assert.equal(emptyProfile.habilidades.length, 5);
+    assert.equal(emptyProfile.resumen.actividadesValoradas, 0);
+    assert.ok(
+      emptyProfile.habilidades.every((x) => x.nivel === null && x.etiqueta === 'Aún descubriendo'),
+    );
+    assert.ok(emptyProfile.recomendaciones.length >= 1 && emptyProfile.recomendaciones.length <= 3);
+    pass('Perfil nuevo: cinco habilidades, sin niveles inventados y recomendaciones publicadas');
+    await req('GET', '/yo/familia/perfiles-progreso', undefined, 403, 0);
+    const familyProgress = await req('GET', '/yo/familia/perfiles-progreso', undefined, 200, 2);
+    assert.deepEqual(
+      familyProgress.perfiles.map((profile) => profile.id).sort(),
+      students.slice().sort(),
+    );
+    assert.ok(
+      familyProgress.perfiles.every((profile) => {
+        assert.equal(profile.habilidades.length, 5);
+        assert.equal(profile.resumen.lecturasCompletadas, 0);
+        assert.deepEqual(Object.keys(profile).sort(), [
+          'alias',
+          'avatarCodigo',
+          'habilidades',
+          'id',
+          'resumen',
+        ]);
+        return true;
+      }),
+    );
+    await c.query('UPDATE iam_consentimiento SET revocado_en=UTC_TIMESTAMP(6) WHERE id=?', [
+      consent,
+    ]);
+    assert.deepEqual(
+      (await req('GET', '/yo/familia/perfiles-progreso', undefined, 200, 2)).perfiles,
+      [],
+    );
+    await c.query('UPDATE iam_consentimiento SET revocado_en=NULL WHERE id=?', [consent]);
+    await c.query("UPDATE iam_perfil_estudiante SET estado='ACTIVO' WHERE id IN (?,?)", students);
+    pass(
+      'Progreso familiar: perfiles vinculados, cinco habilidades y exclusión tras revocar consentimiento',
+    );
     const all = await req('GET', '/biblioteca');
     assert.equal(all.cuentos.length, 4);
     for (const story of all.cuentos) {
@@ -120,6 +226,59 @@ async function main() {
     assert.equal((await req('GET', '/contenido/aventura')).mundos.length, 5);
     assert.equal((await req('GET', '/biblioteca?edad=6')).cuentos.length, 1);
     pass('Módulos anteriores: cinco mundos y filtro de edad');
+    assert.equal((await req('GET', '/yo/perfil-lector')).resumen.actividadesValoradas, 0);
+    const diagnostic = await req('POST', '/diagnosticos', undefined, 201);
+    assert.equal(diagnostic.rangoEdad, 'R2');
+    assert.equal(diagnostic.total, 15);
+    for (let question = 1; question <= diagnostic.total; question++) {
+      const next = await req(
+        'GET',
+        `/diagnosticos/${diagnostic.id}/siguiente-item`,
+        undefined,
+        200,
+        0,
+      );
+      assert.equal(next.item.numero, question);
+      assert.ok(next.item.opciones.length >= 2);
+      assert.ok(!('clave' in next.item));
+      const [[keyRow]] = await c.query(
+        'SELECT k.clave FROM contenido_clave_item k JOIN diagnostico_banco_item b ON b.item_contenido_id=k.item_id WHERE b.id=?',
+        [next.item.itemId],
+      );
+      const key = typeof keyRow.clave === 'string' ? JSON.parse(keyRow.clave) : keyRow.clave;
+      const incorrectOption = next.item.opciones.find(
+        (option) => !key.correctas.includes(option.id),
+      );
+      assert.ok(incorrectOption);
+      const correct = question % 3 === 1;
+      const answer = await req(
+        'POST',
+        `/diagnosticos/${diagnostic.id}/respuestas`,
+        {
+          itemId: next.item.itemId,
+          contenido: {
+            opcionIds: correct ? key.correctas : [incorrectOption.id],
+          },
+          idempotencyKey: uuid(),
+        },
+        201,
+        0,
+      );
+      assert.equal(answer.correcta, correct);
+      assert.match(answer.retroalimentacion, correct ? /^¡Muy bien!/ : /^Buen intento\./);
+    }
+    const diagnosticResult = await req(
+      'POST',
+      `/diagnosticos/${diagnostic.id}/finalizar`,
+      undefined,
+      201,
+      0,
+    );
+    assert.equal(diagnosticResult.finalizado, true);
+    assert.equal(diagnosticResult.habilidades.length, 5);
+    const diagnosticBaseline = await req('GET', '/yo/perfil-lector');
+    assert.equal(diagnosticBaseline.resumen.actividadesValoradas, 15);
+    pass('Diagnóstico R2 balanceado, corrección inmediata y resultados de las cinco habilidades');
     await req(
       'POST',
       '/sesiones-lectura',
@@ -128,6 +287,7 @@ async function main() {
       null,
     );
     pass('Sin autenticación no se crean sesiones');
+    let readingItemsValued = 0;
     for (const [storyIndex, story] of all.cuentos.entries()) {
       const key = uuid();
       const starts = await Promise.all(
@@ -231,6 +391,8 @@ async function main() {
             );
             assert.equal(replay.intentos, n);
             s = results[0].sesion;
+            const profile = await req('GET', '/yo/perfil-lector');
+            assert.equal(profile.resumen.actividadesValoradas, 15 + (n === 4 ? 1 : 0));
           }
           pass(
             'P1/P2/P3 y explicación; doble envío concurrente no duplica intentos; no se saltan actividades',
@@ -247,8 +409,12 @@ async function main() {
         assert.equal(restored.actividadActual?.id, s.actividadActual?.id);
         assert.equal(restored.avance.respondidas, s.avance.respondidas);
       }
-      assert.equal(count, 8);
-      assert.equal(s.avance.respondidas, 8);
+      const [[expectedActivities]] = await c.query(
+        "SELECT COUNT(*) AS total,SUM(modalidad<>'ESCRITURA') AS valorables FROM contenido_item WHERE version_id=?",
+        [s.versionId],
+      );
+      assert.equal(count, Number(expectedActivities.total));
+      assert.equal(s.avance.respondidas, Number(expectedActivities.total));
       s = await req(
         'POST',
         '/sesiones-lectura/' + s.id + '/finalizar',
@@ -279,23 +445,113 @@ async function main() {
         'SELECT COUNT(*) n FROM lectura_respuesta WHERE sesion_id=?',
         [s.id],
       );
-      assert.equal(answers.n, 8);
+      assert.equal(answers.n, Number(expectedActivities.total));
+      readingItemsValued += Number(expectedActivities.valorables);
+      const profile = await req('GET', '/yo/perfil-lector');
+      assert.equal(profile.resumen.lecturasCompletadas, storyIndex + 1);
+      assert.equal(profile.resumen.pendientesRevision, storyIndex + 1);
+      assert.equal(profile.resumen.actividadesValoradas, 15 + readingItemsValued);
+      const [expected] = await c.query(
+        `SELECT r.habilidad,r.puntaje_item,i.dificultad FROM lectura_respuesta r
+         JOIN lectura_sesion_lectura s ON s.id=r.sesion_id JOIN contenido_item i ON i.id=r.item_id
+         WHERE s.estudiante_id=? AND r.puntaje_item IS NOT NULL ORDER BY r.respondida_en,r.id`,
+        [students[0]],
+      );
+      const scores = new Map(
+          diagnosticBaseline.habilidades.map((item) => [item.codigo, item.valor]),
+        ),
+        counts = new Map(
+          diagnosticBaseline.habilidades.map((item) => [item.codigo, item.itemsContados]),
+        );
+      for (const r of expected) {
+        const value =
+          Math.round(
+            Math.max(
+              0,
+              Math.min(
+                100,
+                (scores.get(r.habilidad) ?? 0) * 0.7 +
+                  0.3 * Number(r.puntaje_item) * (0.8 + 0.1 * Number(r.dificultad)) * 100,
+              ),
+            ) * 100,
+          ) / 100;
+        scores.set(r.habilidad, value);
+        counts.set(r.habilidad, (counts.get(r.habilidad) ?? 0) + 1);
+      }
+      for (const h of profile.habilidades) {
+        assert.equal(h.valor, scores.get(h.codigo) ?? 0);
+        assert.equal(h.itemsContados, counts.get(h.codigo) ?? 0);
+        assert.equal(h.aReforzar, h.valor < 40 && h.itemsContados >= 5);
+      }
+      const repeated = await Promise.all([
+        req('GET', '/yo/perfil-lector'),
+        req('GET', '/yo/perfil-lector'),
+      ]);
+      for (const p of repeated) assert.deepEqual(p, profile);
+      assert.equal(
+        (await req('GET', '/yo/perfil-lector', undefined, 200, 1)).resumen.actividadesValoradas,
+        0,
+      );
       pass(
         'Recorrido completo ' +
           story.rangoEdad +
           ': antes, anclajes, selección múltiple, orden, evidencia, justificación, opinión y reflexión persistidas',
       );
     }
-    const src = await connect(source);
+    const adventure = await req('GET', '/aventura/mapa');
+    const completedMission = adventure.mundos[0].misiones.find(
+      (mission) => mission.titulo === 'Cuentos para explorar',
+    );
+    assert.ok(completedMission);
+    assert.equal(completedMission.totalLecturas, 3);
+    assert.equal(completedMission.lecturasCompletadas, 3);
+    assert.equal(completedMission.estado, 'COMPLETADA');
+    const passport = await req('GET', '/yo/pasaporte');
+    assert.equal(passport.lecturasCompletadas, all.cuentos.length);
+    assert.ok(passport.puntos > 0);
+    pass('Aventura completa las tres lecturas de la misión y actualiza el pasaporte');
+    pass(
+      'Progreso: EMA persistida, errores intermedios excluidos, abiertas pendientes y aislamiento entre cuentas',
+    );
+    const beforeRollback = await req('GET', '/yo/perfil-lector');
+    const { MysqlProgress } = require('../dist/modules/progreso/infrastructure/mysql-progress');
+    await c.beginTransaction();
     try {
-      const [[x]] = await src.query(
-        "SELECT COUNT(*) n FROM contenido_version_lectura WHERE estado='PUBLICADO'",
-      );
-      assert.equal(x.n, 4);
+      await new MysqlProgress().synchronize(c, students[0]);
+      await new MysqlProgress().record(c, students[0], uuid(), 'VOC', 1, 2);
     } finally {
-      await src.end();
+      await c.rollback();
     }
-    assert.equal(await activeFingerprint(), original);
+    assert.deepEqual(await req('GET', '/yo/perfil-lector'), beforeRollback);
+    pass('La actualización de maestría se revierte junto con la transacción');
+    const historySession = uuid(),
+      historyAnswer = uuid();
+    await c.query(
+      'INSERT INTO lectura_sesion_lectura(id,estudiante_id,version_lectura_id,idempotency_key) VALUES (?,?,?,?)',
+      [historySession, students[1], all.cuentos[0].versionId, uuid()],
+    );
+    const [[historicalItem]] = await c.query(
+      "SELECT id,habilidad,dificultad FROM contenido_item WHERE version_id=? AND modalidad='SELECCION' ORDER BY id LIMIT 1",
+      [all.cuentos[0].versionId],
+    );
+    await c.query(
+      `INSERT INTO lectura_respuesta(id,sesion_id,item_id,habilidad,modalidad,contenido,es_correcta,pistas_usadas,puntaje_item,idempotency_key)
+       VALUES (?,?,?,?,'SELECCION','{}',TRUE,1,0.75,?)`,
+      [historyAnswer, historySession, historicalItem.id, historicalItem.habilidad, uuid()],
+    );
+    await c.query(
+      "INSERT INTO lectura_intento_respuesta(id,respuesta_id,numero,contenido,es_correcta,pistas_usadas,idempotency_key) VALUES (?,?,2,'{}',TRUE,1,?)",
+      [uuid(), historyAnswer, uuid()],
+    );
+    const imported = await req('GET', '/yo/perfil-lector', undefined, 200, 1);
+    assert.equal(imported.resumen.actividadesValoradas, 1);
+    assert.equal(
+      imported.habilidades.find((x) => x.codigo === historicalItem.habilidad).valor,
+      Math.round(0.3 * 0.75 * (0.8 + 0.1 * historicalItem.dificultad) * 10000) / 100,
+    );
+    assert.deepEqual(await req('GET', '/yo/perfil-lector', undefined, 200, 1), imported);
+    pass('Respuestas anteriores recuperadas exactamente una vez sin modificarlas');
+    assert.deepEqual(await sourceFingerprint(), original);
     answerTimes.sort((a, b) => a - b);
     const p95 = answerTimes[Math.ceil(answerTimes.length * 0.95) - 1];
     console.log(
@@ -307,7 +563,7 @@ async function main() {
     );
     assert.ok(p95 < 300, 'RF-040 requiere p95 < 300 ms en este escenario local');
     pass(
-      'Huella de tablas y contenido de bd_lectura idéntica antes y después; copia del módulo 2 conservada',
+      'Huella de bd_lectura_mod2_test_20261022 idéntica antes y después; bd_lectura no fue accedida',
     );
     console.log(
       'Validaciones integradas completadas: ' + validations + '. Base usada: ' + database,

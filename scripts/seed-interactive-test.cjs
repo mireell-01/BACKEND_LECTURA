@@ -176,6 +176,32 @@ async function main() {
     const [versions] = await c.query(
       "SELECT * FROM contenido_version_lectura WHERE estado='PUBLICADO' ORDER BY titulo",
     );
+    const requiredPerSkill = { R1: 2, R2: 3, R3: 3 };
+    const skills = ['LIT', 'INF', 'VOC', 'CRI', 'ARG'];
+    const available = new Map();
+    for (const old of versions) {
+      const counts = available.get(old.rango_edad) || Object.fromEntries(skills.map((x) => [x, 0]));
+      for (const activity of activities(old.titulo, 4)) {
+        const modality = activity.modality || 'SELECCION';
+        const type = activity.type || modality;
+        if (modality === 'SELECCION' && type !== 'DEFIENDE_RESPUESTA' && activity.correct?.length)
+          counts[activity.skill]++;
+      }
+      available.set(old.rango_edad, counts);
+    }
+    const supplements = new Map();
+    const supplementedRanges = new Set();
+    for (const old of versions) {
+      if (supplementedRanges.has(old.rango_edad)) continue;
+      supplementedRanges.add(old.rango_edad);
+      const counts = available.get(old.rango_edad);
+      const questions = [];
+      for (const skill of skills) {
+        const deficit = Math.max(0, requiredPerSkill[old.rango_edad] - counts[skill]);
+        for (let i = 1; i <= deficit; i++) questions.push({ skill, number: i });
+      }
+      supplements.set(old.id, questions);
+    }
     let created = 0;
     for (const old of versions) {
       const [[hasItems]] = await c.query(
@@ -242,6 +268,7 @@ async function main() {
               image.mime,
             ],
           );
+        const diagnosticItems = [];
         for (const [index, a] of activities(old.titulo, sentences.length).entries()) {
           const activity = uuid(),
             item = uuid(),
@@ -312,6 +339,50 @@ async function main() {
               i + 1,
               hint,
             ]);
+          if (modality === 'SELECCION' && type !== 'DEFIENDE_RESPUESTA' && a.correct?.length)
+            diagnosticItems.push({ itemId: item, skill: a.skill, range: old.rango_edad });
+        }
+        for (const [index, question] of (supplements.get(old.id) || []).entries()) {
+          const activity = uuid();
+          const item = uuid();
+          const correctOption = uuid();
+          const distractorOption = uuid();
+          await c.query(
+            "INSERT INTO contenido_actividad(id,version_id,momento,tipo,orden,instrucciones) VALUES (?,?,'DESPUES','SELECCION',?,'Pregunta técnica sintética, exclusiva del banco de pruebas.')",
+            [activity, version, 1000 + index],
+          );
+          await c.query(
+            "INSERT INTO contenido_item(id,actividad_id,version_id,habilidad,modalidad,dificultad,enunciado,explicacion_modelada,orden) VALUES (?,?,?,?,'SELECCION',1,?,?,1)",
+            [
+              item,
+              activity,
+              version,
+              question.skill,
+              `Ítem de integración ${question.skill}-${question.number}; no usar con estudiantes.`,
+              'Explicación técnica sintética para comprobar la corrección del diagnóstico; no es material pedagógico.',
+            ],
+          );
+          await c.query(
+            'INSERT INTO contenido_opcion_item(id,item_id,orden,texto) VALUES (?,?,1,?),(?,?,2,?)',
+            [
+              correctOption,
+              item,
+              'Opción técnica marcada correcta',
+              distractorOption,
+              item,
+              'Opción técnica marcada incorrecta',
+            ],
+          );
+          await c.query('INSERT INTO contenido_clave_item(item_id,clave) VALUES (?,?)', [
+            item,
+            JSON.stringify({ correctas: [correctOption] }),
+          ]);
+          await c.query('INSERT INTO contenido_pista(id,item_id,nivel,texto) VALUES (?,?,1,?)', [
+            uuid(),
+            item,
+            'Pista técnica exclusiva de integración; no es material pedagógico.',
+          ]);
+          diagnosticItems.push({ itemId: item, skill: question.skill, range: old.rango_edad });
         }
         await c.query("UPDATE contenido_version_lectura SET estado='ARCHIVADO' WHERE id=?", [
           old.id,
@@ -323,6 +394,11 @@ async function main() {
           "UPDATE contenido_version_lectura SET estado='PUBLICADO',revisor_id=? WHERE id=?",
           [old.revisor_id, version],
         );
+        for (const item of diagnosticItems)
+          await c.query(
+            'INSERT INTO diagnostico_banco_item(id,item_contenido_id,rango_edad,habilidad,activo) VALUES (?,?,?,?,TRUE)',
+            [uuid(), item.itemId, item.range, item.skill],
+          );
         await c.commit();
         created++;
       } catch (e) {
@@ -331,7 +407,7 @@ async function main() {
       }
     }
     console.log(
-      `Preparadas ${created} versiones interactivas en ${database}. Versiones anteriores conservadas; 8 actividades por cuento.`,
+      `Preparadas ${created} versiones interactivas en ${database}. Versiones anteriores conservadas; banco de diagnóstico sintético balanceado solo para pruebas.`,
     );
   } finally {
     await c.end();

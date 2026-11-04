@@ -5,6 +5,7 @@ import {
   Get,
   NotFoundException,
   Param,
+  ParseUUIDPipe,
   Post,
   Query,
   Res,
@@ -19,7 +20,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseService } from '../../platform/database/database.service';
 import { Actor } from '../iam/domain/entities/identity';
 import { CurrentActor, IamAuthGuard } from '../iam/interface/http/guards/iam-auth.guard';
-import { RowDataPacket } from 'mysql2/promise';
+import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { segmentStory } from './domain/story-segmentation';
 
 const storage = resolve(process.cwd(), 'storage', 'library');
@@ -128,6 +129,141 @@ export class BibliotecaController {
       'SELECT mi.id,mi.titulo,m.nombre AS mundo FROM aventura_mision mi JOIN aventura_mundo m ON m.id=mi.mundo_id ORDER BY m.orden,mi.orden LIMIT 200',
     );
     return { misiones: rows };
+  }
+
+  @Get('admin/catalogo-misiones')
+  @UseGuards(IamAuthGuard)
+  async missionCatalog(@CurrentActor() actor: Actor) {
+    requireRole(isEditor(actor));
+    const [worlds] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT m.id,m.codigo,m.nombre,m.orden,COUNT(mi.id) AS totalMisiones,
+       COALESCE((SELECT CAST(valor AS UNSIGNED) FROM gamificacion_parametro
+         WHERE codigo='MIN_MISIONES_MUNDO'),3) AS minimoMisiones
+       FROM aventura_mundo m LEFT JOIN aventura_mision mi ON mi.mundo_id=m.id
+       GROUP BY m.id,m.codigo,m.nombre,m.orden ORDER BY m.orden`,
+    );
+    const [missions] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT mi.id,mi.mundo_id AS mundoId,m.nombre AS mundo,mi.titulo,mi.orden,
+       COUNT(DISTINCT ml.lectura_id) AS totalLecturas,
+       GROUP_CONCAT(DISTINCT v.titulo ORDER BY v.titulo SEPARATOR ' · ') AS lecturas
+       FROM aventura_mision mi JOIN aventura_mundo m ON m.id=mi.mundo_id
+       LEFT JOIN aventura_mision_lectura ml ON ml.mision_id=mi.id
+       LEFT JOIN contenido_lectura l ON l.id=ml.lectura_id
+       LEFT JOIN contenido_version_lectura v ON v.lectura_id=l.id AND v.estado='PUBLICADO'
+       GROUP BY mi.id,mi.mundo_id,m.nombre,mi.titulo,mi.orden ORDER BY mi.mundo_id,mi.orden`,
+    );
+    const [readings] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT l.id AS lecturaId,v.titulo,v.rango_edad AS rangoEdad,
+       COUNT(DISTINCT i.id) AS preguntas,
+       GROUP_CONCAT(DISTINCT i.habilidad ORDER BY i.habilidad) AS habilidades
+       FROM contenido_lectura l
+       JOIN contenido_version_lectura v ON v.lectura_id=l.id AND v.estado='PUBLICADO'
+       JOIN contenido_item i ON i.version_id=v.id
+       WHERE v.numero=(SELECT MAX(v2.numero) FROM contenido_version_lectura v2
+         WHERE v2.lectura_id=l.id AND v2.estado='PUBLICADO')
+       GROUP BY l.id,v.id,v.titulo,v.rango_edad ORDER BY v.titulo LIMIT 500`,
+    );
+    return { mundos: worlds, misiones: missions, lecturas: readings };
+  }
+
+  @Post('admin/misiones')
+  @UseGuards(IamAuthGuard)
+  async createMission(@CurrentActor() actor: Actor, @Body() body: CreateMissionInput) {
+    requireRole(isEditor(actor));
+    if (
+      !body ||
+      typeof body.titulo !== 'string' ||
+      body.titulo.trim().length < 3 ||
+      body.titulo.trim().length > 160 ||
+      typeof body.mundoId !== 'string' ||
+      !/^[0-9a-f-]{36}$/i.test(body.mundoId) ||
+      (body.lecturaIds !== undefined &&
+        (!Array.isArray(body.lecturaIds) ||
+          body.lecturaIds.length > 20 ||
+          body.lecturaIds.some((id) => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) ||
+          new Set(body.lecturaIds).size !== body.lecturaIds.length))
+    )
+      throw new BadRequestException(
+        'Indica mundo, título y hasta 20 cuentos publicados distintos.',
+      );
+
+    const connection = await this.db.pool.getConnection();
+    const missionId = uuid();
+    try {
+      await connection.beginTransaction();
+      const [world] = await connection.query<RowDataPacket[]>(
+        'SELECT id FROM aventura_mundo WHERE id=? FOR UPDATE',
+        [body.mundoId],
+      );
+      if (!world[0]) throw new NotFoundException('Mundo de aventura no encontrado.');
+      const [next] = await connection.query<RowDataPacket[]>(
+        'SELECT COALESCE(MAX(orden),0)+1 AS orden FROM aventura_mision WHERE mundo_id=?',
+        [body.mundoId],
+      );
+      await connection.query(
+        'INSERT INTO aventura_mision(id,mundo_id,titulo,orden) VALUES (?,?,?,?)',
+        [missionId, body.mundoId, body.titulo.trim(), next[0]!.orden],
+      );
+      for (const [index, readingId] of (body.lecturaIds ?? []).entries()) {
+        await this.requireMissionReading(connection, missionId, readingId);
+        await connection.query(
+          'INSERT INTO aventura_mision_lectura(mision_id,lectura_id,orden) VALUES (?,?,?)',
+          [missionId, readingId, index + 1],
+        );
+      }
+      await connection.commit();
+      return { id: missionId, mundoId: body.mundoId, titulo: body.titulo.trim() };
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  @Post('admin/misiones/:missionId/lecturas')
+  @UseGuards(IamAuthGuard)
+  async addMissionReading(
+    @CurrentActor() actor: Actor,
+    @Param('missionId', new ParseUUIDPipe()) missionId: string,
+    @Body() body: { lecturaId?: string },
+  ) {
+    requireRole(isEditor(actor));
+    if (typeof body?.lecturaId !== 'string' || !/^[0-9a-f-]{36}$/i.test(body.lecturaId))
+      throw new BadRequestException('Selecciona un cuento publicado.');
+    const connection = await this.db.pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [mission] = await connection.query<RowDataPacket[]>(
+        'SELECT id FROM aventura_mision WHERE id=? FOR UPDATE',
+        [missionId],
+      );
+      if (!mission[0]) throw new NotFoundException('Misión de aventura no encontrada.');
+      await this.requireMissionReading(connection, missionId, body.lecturaId);
+      const [existing] = await connection.query<RowDataPacket[]>(
+        'SELECT orden FROM aventura_mision_lectura WHERE mision_id=? AND lectura_id=? FOR UPDATE',
+        [missionId, body.lecturaId],
+      );
+      if (existing[0]) {
+        await connection.commit();
+        return { missionId, lecturaId: body.lecturaId, agregado: false };
+      }
+      const [next] = await connection.query<RowDataPacket[]>(
+        'SELECT COALESCE(MAX(orden),0)+1 AS orden FROM aventura_mision_lectura WHERE mision_id=?',
+        [missionId],
+      );
+      await connection.query(
+        'INSERT INTO aventura_mision_lectura(mision_id,lectura_id,orden) VALUES (?,?,?)',
+        [missionId, body.lecturaId, next[0]!.orden],
+      );
+      await connection.commit();
+      return { missionId, lecturaId: body.lecturaId, agregado: true };
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
   }
 
   @Get(':versionId')
@@ -400,6 +536,28 @@ export class BibliotecaController {
         'El esquema de Biblioteca aún no está habilitado en esta base de datos.',
       );
   }
+
+  private async requireMissionReading(
+    connection: PoolConnection,
+    missionId: string,
+    readingId: string,
+  ): Promise<void> {
+    const [rows] = await connection.query<RowDataPacket[]>(
+      `SELECT l.id FROM aventura_mision mi
+       JOIN aventura_mundo_habilidad mh ON mh.mundo_id=mi.mundo_id
+       JOIN contenido_lectura l ON l.id=?
+       JOIN contenido_version_lectura v ON v.lectura_id=l.id AND v.estado='PUBLICADO'
+       JOIN contenido_item i ON i.version_id=v.id AND i.habilidad=mh.habilidad
+       WHERE mi.id=? AND v.numero=(SELECT MAX(v2.numero) FROM contenido_version_lectura v2
+         WHERE v2.lectura_id=l.id AND v2.estado='PUBLICADO')
+       LIMIT 1`,
+      [readingId, missionId],
+    );
+    if (!rows[0])
+      throw new BadRequestException(
+        'El cuento debe estar publicado, tener actividades y evaluar una habilidad de ese mundo.',
+      );
+  }
 }
 
 interface ImageInput {
@@ -418,6 +576,12 @@ interface DraftInput {
   misionId?: string;
   parrafos: string[];
   imagen?: ImageInput;
+}
+
+interface CreateMissionInput {
+  mundoId: string;
+  titulo: string;
+  lecturaIds?: string[];
 }
 function requireRole(ok: boolean): void {
   if (!ok) throw new UnauthorizedException('Se requiere cuenta editorial con MFA.');

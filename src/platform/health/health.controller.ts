@@ -12,9 +12,15 @@ export class HealthController {
       !/^bd_lectura_mod3_test_\d{8}$/.test(process.env.DB_NAME ?? '')
     )
       throw new NotFoundException();
-    const [rows] = await this.db.pool.query<RowDataPacket[]>('SELECT DATABASE() AS name');
+    const [rows] = await this.db.pool.query<RowDataPacket[]>(
+      'SELECT DATABASE() AS name,@@port AS port,@@datadir AS dataDir',
+    );
     if (rows[0]?.name !== process.env.DB_NAME) throw new NotFoundException();
-    return { database: rows[0]!.name as string };
+    return {
+      database: rows[0]!.name as string,
+      port: Number(rows[0]!.port),
+      dataDir: rows[0]!.dataDir as string,
+    };
   }
   @Get()
   getStatus(): { status: string; service: string } {

@@ -18,6 +18,9 @@ import {
   score,
 } from './domain/reading-rules';
 import { ReadingAnswerDto, StartReadingDto } from './interface/http/reading.dto';
+import { MysqlProgress, Skill } from '../progreso/public-api';
+import { AventuraService } from '../aventura/public-api';
+import { GamificacionService } from '../gamificacion/public-api';
 
 function json<T>(value: string | T): T {
   return typeof value === 'string' ? (JSON.parse(value) as T) : value;
@@ -28,7 +31,12 @@ function correct(value: unknown): boolean | null {
 
 @Injectable()
 export class ReadingService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly progress: MysqlProgress,
+    private readonly aventura: AventuraService,
+    private readonly gamificacion: GamificacionService,
+  ) {}
   private student(actor: Actor) {
     if (actor.tipo !== 'ESTUDIANTE')
       throw new ForbiddenException('Se requiere una sesión de estudiante.');
@@ -121,6 +129,16 @@ export class ReadingService {
           throw new ConflictException('Identificador de solicitud ya utilizado.');
         return this.snapshot(c, await this.owned(c, actor, same[0].id as string));
       }
+      const [access] = await c.query<RowDataPacket[]>(
+        `SELECT
+         EXISTS(SELECT 1 FROM diagnostico_diagnostico WHERE estudiante_id=? AND tipo='INICIAL' AND estado='FINALIZADO') AS diagnosticDone,
+         (EXISTS(SELECT 1 FROM progreso_maestria_habilidad WHERE estudiante_id=? AND items_contados>0)
+          OR EXISTS(SELECT 1 FROM lectura_sesion_lectura WHERE estudiante_id=?)
+          OR EXISTS(SELECT 1 FROM aventura_progreso_mundo WHERE estudiante_id=?)) AS legacyProgress`,
+        [actor.id, actor.id, actor.id, actor.id],
+      );
+      if (Number(access[0]!.diagnosticDone) !== 1 && Number(access[0]!.legacyProgress) !== 1)
+        throw new ConflictException('Completa el reto inicial antes de abrir tu primer cuento.');
       const [versions] = await c.query<RowDataPacket[]>(
         "SELECT id FROM contenido_version_lectura WHERE id=? AND estado='PUBLICADO'",
         [input.versionId],
@@ -231,7 +249,9 @@ export class ReadingService {
   }
   /** RF-040..046: transacción, control de orden, corrección privada e idempotencia. */
   async answer(actor: Actor, id: string, input: ReadingAnswerDto) {
+    this.student(actor);
     return this.tx(async (c) => {
+      await this.progress.synchronize(c, actor.id);
       const s = await this.owned(c, actor, id);
       const items = await this.items(c, s.version_lectura_id as string),
         item = items.find((i) => i.id === input.itemId);
@@ -358,6 +378,30 @@ export class ReadingService {
             evaluated.content.justificacionOpcionId ?? null,
           ],
         );
+      const itemScore = score(evaluated.correct, oldHints);
+      if (itemScore !== null && responseClosed(evaluated.correct, n)) {
+        const [before] = await c.query<RowDataPacket[]>(
+          `SELECT nivel_cneb FROM progreso_maestria_habilidad WHERE estudiante_id=? AND habilidad=?`,
+          [actor.id, item.habilidad],
+        );
+        await this.progress.record(
+          c,
+          actor.id,
+          answerId,
+          item.habilidad as Skill,
+          itemScore,
+          Number(item.dificultad),
+        );
+        await this.gamificacion.answer(c, actor.id, answerId, evaluated.correct, hints);
+        const [after] = await c.query<RowDataPacket[]>(
+          `SELECT nivel_cneb FROM progreso_maestria_habilidad WHERE estudiante_id=? AND habilidad=?`,
+          [actor.id, item.habilidad],
+        );
+        const oldLevel = before[0]?.nivel_cneb == null ? null : String(before[0].nivel_cneb);
+        const newLevel = after[0]?.nivel_cneb == null ? null : String(after[0].nivel_cneb);
+        if (newLevel && newLevel !== oldLevel)
+          await this.gamificacion.skillLevelUp(c, actor.id, answerId);
+      }
       await this.touch(c, s);
       return {
         sesion: await this.snapshot(c, s),
@@ -402,6 +446,16 @@ export class ReadingService {
         "UPDATE lectura_sesion_lectura SET reflexion=?,estado='FINALIZADA',finalizada_en=UTC_TIMESTAMP(6),ultima_actividad_en=UTC_TIMESTAMP(6),item_actual_id=NULL WHERE id=?",
         [reflection, id],
       );
+      await c.query(
+        `UPDATE escuela_asignacion_destinatario d
+         JOIN escuela_asignacion a ON a.id=d.asignacion_id
+         SET d.estado='COMPLETADA',d.completada_en=UTC_TIMESTAMP(6)
+         WHERE d.estudiante_id=? AND d.estado<>'COMPLETADA' AND a.version_lectura_id=?
+         AND a.estado='ACTIVA' AND a.fecha_limite>=UTC_TIMESTAMP(6)`,
+        [s.estudiante_id, s.version_lectura_id],
+      );
+      await this.gamificacion.readingCompleted(c, actor.id, id);
+      await this.aventura.synchronize(c, actor.id);
       s.reflexion = reflection;
       s.estado = 'FINALIZADA';
       return this.snapshot(c, s);

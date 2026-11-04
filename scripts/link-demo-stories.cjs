@@ -29,21 +29,46 @@ async function main() {
       'El faro de las luciérnagas',
       'El mapa del río brillante',
     ];
+    const readings = [];
     for (const [index, title] of titles.entries()) {
       const [rows] = await c.execute(
-        "SELECT lectura_id AS id FROM contenido_version_lectura WHERE titulo=? AND estado='PUBLICADO'",
+        "SELECT DISTINCT lectura_id AS id FROM contenido_version_lectura WHERE titulo=? AND estado='PUBLICADO'",
         [title],
       );
       if (!rows.length) throw Error(`No se encontró el cuento de prueba: ${title}`);
-      const [exists] = await c.execute(
-        'SELECT lectura_id FROM aventura_mision_lectura WHERE mision_id=? AND lectura_id=?',
-        [mission, rows[0].id],
+      if (rows.length !== 1) throw Error(`El cuento demo no identifica una sola lectura: ${title}`);
+      readings.push({ id: rows[0].id, order: index + 1 });
+    }
+    if (new Set(readings.map((reading) => String(reading.id))).size !== titles.length)
+      throw Error('Los tres títulos demo deben corresponder a lecturas distintas.');
+    await c.beginTransaction();
+    try {
+      await c.execute(
+        `DELETE FROM aventura_mision_lectura
+         WHERE mision_id=? AND lectura_id NOT IN (?,?,?)`,
+        [mission, ...readings.map((reading) => reading.id)],
       );
-      if (!exists.length)
-        await c.execute(
-          'INSERT INTO aventura_mision_lectura(mision_id,lectura_id,orden) VALUES (?,?,?)',
-          [mission, rows[0].id, index + 1],
+      for (const reading of readings) {
+        const [exists] = await c.execute(
+          'SELECT lectura_id FROM aventura_mision_lectura WHERE mision_id=? AND lectura_id=?',
+          [mission, reading.id],
         );
+        if (exists.length) {
+          await c.execute(
+            'UPDATE aventura_mision_lectura SET orden=? WHERE mision_id=? AND lectura_id=?',
+            [reading.order, mission, reading.id],
+          );
+        } else {
+          await c.execute(
+            'INSERT INTO aventura_mision_lectura(mision_id,lectura_id,orden) VALUES (?,?,?)',
+            [mission, reading.id, reading.order],
+          );
+        }
+      }
+      await c.commit();
+    } catch (error) {
+      await c.rollback();
+      throw error;
     }
     console.log(
       'Tres cuentos publicados quedaron vinculados a la misión de prueba del mundo M1 en la base aislada.',

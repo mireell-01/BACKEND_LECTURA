@@ -13,3 +13,9 @@ Las ilustraciones de `assets/library-demo` y los tres cuentos son recursos origi
 Para entrar a la APK de prueba desde el celular, `npm run test:library:phone-demo` crea una sola cuenta infantil ficticia de 8 años, con un adulto ficticio y consentimiento de prueba, en la base aislada. El comando muestra una contraseña aleatoria una vez; no la guarda en el repositorio ni cambia la base activa.
 
 Para comprobar el backend integrado, inicia NestJS con una base aislada y define `LIBRARY_API_BASE_URL` si no usas `http://127.0.0.1:3017/api/v1`; ejecuta `npm run test:library:integration` y `npm run test:library:admin`. La segunda prueba crea cuentas ficticias, tokens temporales MFA y una versión de prueba en la base aislada; archiva esa versión al finalizar.
+
+## Verificación registrada
+
+- El 03/11/2026 pasaron 12 validaciones de la API pública de biblioteca y la suite editorial en una base mod2 aislada. La administración de misiones también pasó en mod3: catálogo de cinco mundos, vinculación compatible e idempotente, rechazo de cuentos no publicados y rollback.
+- La prueba editorial de mod2 omite el escenario de misiones porque esa copia no tiene cuentos con actividades. El destino mod3 sí incluye los cuentos sintéticos necesarios.
+- Las pruebas se ejecutaron contra MariaDB aislada en el puerto 3314. API y base quedaron detenidas; no se accedió a `bd_lectura`.
