@@ -56,6 +56,26 @@ async function main() {
     usuario: accounts.student.login,
     password: accounts.student.password,
   });
+  assert.equal(student.usuario.tipo, 'ESTUDIANTE');
+  const mapResponse = await fetch(base + '/aventura/mapa', {
+    headers: { Authorization: 'Bearer ' + student.accessToken },
+  });
+  const mapText = await mapResponse.text();
+  const mapResult = mapText ? JSON.parse(mapText) : null;
+  let mapStatus;
+  if (mapResponse.status === 409) {
+    assert.equal(mapResult.detail, 'Completa el reto inicial antes de abrir el mapa de aventura.');
+    mapStatus = 'diagnóstico inicial pendiente; mapa protegido';
+  } else {
+    assert.equal(
+      mapResponse.status,
+      200,
+      'GET aventura/mapa debe responder 200 o el 409 del reto inicial.',
+    );
+    assert.equal(mapResult.mundos.length, 5);
+    assert.ok(mapResult.mundos.every((world) => world.misiones.length >= 3));
+    mapStatus = 'mapa con cinco mundos y al menos tres misiones por mundo';
+  }
   const family = await request('POST', 'auth/login', {
     email: accounts.family.login,
     password: accounts.family.password,
@@ -87,7 +107,9 @@ async function main() {
   await request('POST', 'auth/logout', {}, family.accessToken, 204);
   await request('POST', 'auth/logout', {}, teacher.accessToken, 204);
   console.log(
-    'PASS: salud aislada, acceso infantil, acceso familiar, progreso vinculado, acceso docente y contexto institucional.',
+    'PASS: salud aislada, acceso infantil, ' +
+      mapStatus +
+      ', acceso familiar, progreso vinculado, acceso docente y contexto institucional.',
   );
 }
 
