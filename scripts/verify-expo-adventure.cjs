@@ -54,36 +54,33 @@ async function main() {
     assert.equal(normalizeWindowsPath(apiTarget.dataDir), expectedDataDir);
 
     const [worlds] = await c.query(
-      `SELECT m.codigo,COUNT(DISTINCT mi.id) AS missionCount
+      `SELECT m.codigo,COUNT(DISTINCT CASE WHEN mi.titulo LIKE 'DEMO%' THEN mi.id END) AS missionCount
        FROM aventura_mundo m LEFT JOIN aventura_mision mi ON mi.mundo_id=m.id
        WHERE m.codigo IN ('M1','M2','M3','M4','M5')
        GROUP BY m.codigo ORDER BY m.codigo`,
     );
     assert.equal(worlds.length, 5);
     for (const world of worlds)
-      assert.ok(Number(world.missionCount) >= 3, `${world.codigo} no tiene tres misiones.`);
+      assert.equal(Number(world.missionCount), 3, `${world.codigo} no tiene tres misiones DEMO.`);
 
     const [missions] = await c.query(
-      `SELECT mi.id,mi.titulo,m.codigo AS worldCode,
+      `SELECT mi.id,mi.titulo,
        COUNT(DISTINCT ml.lectura_id) AS readingCount,
        COUNT(DISTINCT CASE WHEN v.estado='PUBLICADO' THEN v.id END) AS publishedVersions,
        COUNT(DISTINCT i.id) AS questionCount,
-       MAX(v.licencia) AS license,
-       GROUP_CONCAT(DISTINCT i.habilidad ORDER BY i.habilidad) AS skills
+       COUNT(DISTINCT CASE WHEN mh.habilidad IS NOT NULL THEN i.id END) AS compatibleQuestionCount,
+       MAX(v.licencia) AS license
        FROM aventura_mision mi
        JOIN aventura_mundo m ON m.id=mi.mundo_id
        LEFT JOIN aventura_mision_lectura ml ON ml.mision_id=mi.id
        LEFT JOIN contenido_lectura l ON l.id=ml.lectura_id
        LEFT JOIN contenido_version_lectura v ON v.lectura_id=l.id
        LEFT JOIN contenido_item i ON i.version_id=v.id
-       WHERE mi.titulo LIKE 'DEMO · %'
-       GROUP BY mi.id,mi.titulo,m.codigo ORDER BY m.orden,mi.orden`,
+       LEFT JOIN aventura_mundo_habilidad mh ON mh.mundo_id=m.id AND mh.habilidad=i.habilidad
+       WHERE mi.titulo LIKE 'DEMO%'
+       GROUP BY mi.id,mi.titulo,m.orden,mi.orden ORDER BY m.orden,mi.orden`,
     );
-    assert.equal(
-      missions.length,
-      14,
-      'Se esperaban dos misiones demo M1 y tres por cada mundo restante.',
-    );
+    assert.equal(missions.length, 15, 'Se esperaban tres misiones demo por cada mundo.');
     for (const mission of missions) {
       assert.equal(
         Number(mission.readingCount),
@@ -97,25 +94,20 @@ async function main() {
       );
       assert.ok(Number(mission.questionCount) >= 1, `${mission.titulo} debe tener una pregunta.`);
       assert.match(mission.license ?? '', /sin validación pedagógica/i);
-      const [[compatible]] = await c.execute(
-        `SELECT COUNT(*) AS total FROM aventura_mundo_habilidad
-         WHERE mundo_id=(SELECT id FROM aventura_mundo WHERE codigo=?) AND habilidad=?`,
-        [mission.worldCode, String(mission.skills).split(',')[0]],
-      );
       assert.equal(
-        Number(compatible.total),
-        1,
-        `${mission.titulo} evalúa una habilidad ajena al mundo.`,
+        Number(mission.compatibleQuestionCount),
+        Number(mission.questionCount),
+        `${mission.titulo} contiene preguntas con habilidades ajenas al mundo.`,
       );
     }
     const [[uniqueReadings]] = await c.query(
       `SELECT COUNT(DISTINCT ml.lectura_id) AS total
        FROM aventura_mision mi JOIN aventura_mision_lectura ml ON ml.mision_id=mi.id
-       WHERE mi.titulo LIKE 'DEMO · %'`,
+       WHERE mi.titulo LIKE 'DEMO%'`,
     );
     assert.equal(
       Number(uniqueReadings.total),
-      14,
+      15,
       'Las misiones demo no deben reutilizar cuentos entre sí.',
     );
 
@@ -129,7 +121,7 @@ async function main() {
     }
 
     console.log(
-      'PASS: cinco mundos con tres o más misiones; 14 misiones demo con cuentos distintos y preguntas compatibles; cinco insignias idempotentes configuradas.',
+      'PASS: cinco mundos con tres misiones DEMO cada uno; 15 misiones con cuentos distintos y todas las preguntas compatibles; cinco insignias idempotentes configuradas.',
     );
     console.log(
       'Alcance de verificación: base aislada de exposición. Contenido sintético no validado pedagógicamente.',

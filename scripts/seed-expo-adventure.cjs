@@ -67,6 +67,27 @@ const stories = [
     ],
   },
   {
+    world: 'M1',
+    mission: 'DEMO · El aviso de la biblioteca',
+    title: `${titlePrefix} El aviso de la biblioteca`,
+    skill: 'LIT',
+    theme: 'Indicaciones escritas',
+    paragraphs: [
+      'En la biblioteca, Lina leyó un aviso: «Los libros de ciencia van en el estante verde». Tenía tres libros en su carrito y quería ordenarlos antes de la hora de salida.',
+      'Lina llevó los libros hasta el estante señalado y colocó los tres juntos. Luego anotó el título de cada uno en la hoja de préstamos.',
+    ],
+    question: '¿En qué estante colocó Lina los libros de ciencia?',
+    options: ['En el estante verde', 'En la mesa de lectura', 'En la caja de devoluciones'],
+    correct: 0,
+    explanation:
+      'El aviso del primer párrafo indica dónde van los libros de ciencia y Lina los colocó en ese estante.',
+    hints: [
+      'Vuelve al primer párrafo.',
+      'Busca la instrucción dirigida a los libros de ciencia.',
+      'El aviso señala un color y un lugar donde ordenar.',
+    ],
+  },
+  {
     world: 'M2',
     mission: 'DEMO · La huella junto al porche',
     title: `${titlePrefix} La huella junto al porche`,
@@ -402,7 +423,7 @@ function normalizeText(value) {
 }
 
 function validateDefinitions() {
-  const expectedCounts = { M1: 2, M2: 3, M3: 3, M4: 3, M5: 3 };
+  const expectedCounts = { M1: 3, M2: 3, M3: 3, M4: 3, M5: 3 };
   const focusSkills = {
     M1: ['LIT', 'VOC'],
     M2: ['INF'],
@@ -411,7 +432,7 @@ function validateDefinitions() {
     M5: ['LIT', 'INF', 'VOC', 'CRI', 'ARG'],
   };
   const counts = Object.fromEntries(Object.keys(expectedCounts).map((code) => [code, 0]));
-  assert.equal(stories.length, 14);
+  assert.equal(stories.length, 15);
   assert.equal(new Set(stories.map((story) => story.title)).size, stories.length);
   assert.equal(new Set(stories.map((story) => story.mission)).size, stories.length);
   for (const story of stories) {
@@ -666,18 +687,18 @@ async function main() {
     assert.equal(new Set(seededReadings.map((entry) => entry.readingId)).size, stories.length);
     assert.equal(new Set(seededReadings.map((entry) => entry.missionId)).size, stories.length);
     const [counts] = await c.query(
-      `SELECT m.codigo,COUNT(DISTINCT mi.id) AS missions
+      `SELECT m.codigo,COUNT(DISTINCT CASE WHEN mi.titulo LIKE 'DEMO · %' THEN mi.id END) AS missions
        FROM aventura_mundo m LEFT JOIN aventura_mision mi ON mi.mundo_id=m.id
        WHERE m.codigo IN ('M1','M2','M3','M4','M5') GROUP BY m.codigo ORDER BY m.codigo`,
     );
     for (const world of counts)
-      assert.ok(Number(world.missions) >= 3, `${world.codigo} requiere tres misiones.`);
+      assert.equal(Number(world.missions), 3, `${world.codigo} requiere tres misiones demo.`);
     const [[badgeCount]] = await c.query(
       "SELECT COUNT(*) AS total FROM gamificacion_insignia WHERE codigo LIKE 'DEMO_MUNDO_%'",
     );
     assert.equal(Number(badgeCount.total), 5);
     console.log(
-      'PASS: cinco mundos con al menos tres misiones; 14 cuentos y misiones sintéticos únicos; cinco insignias técnicas demo.',
+      'PASS: quince cuentos y misiones sintéticos únicos; tres misiones DEMO por mundo; cinco insignias técnicas demo.',
     );
     console.log(
       'Los cuentos y las insignias están marcados como DEMO y no tienen validación pedagógica.',
@@ -697,7 +718,7 @@ if (process.argv.includes('--content-only')) {
   try {
     validateDefinitions();
     console.log(
-      'PASS: 14 historias únicas; distribución 2/3/3/3/3; habilidades compatibles; pistas sin respuesta literal.',
+      'PASS: 15 historias únicas; distribución 3/3/3/3/3; habilidades compatibles; pistas sin respuesta literal.',
     );
   } catch (error) {
     console.error(`FAIL validación del contenido demo: ${error.message}`);

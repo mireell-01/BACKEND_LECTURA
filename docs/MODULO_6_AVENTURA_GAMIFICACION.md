@@ -1,6 +1,6 @@
 # Módulo 6: Aventura y gamificación
 
-Actualizado el 04/11/2026.
+Actualizado el 05/11/2026.
 
 ## Recorrido y reglas implementadas
 
@@ -20,13 +20,13 @@ La sección «Misiones de aventura» de `/api/v1/biblioteca/admin` permite a edi
 - `POST /api/v1/biblioteca/admin/misiones` crea una misión; admite opcionalmente una lista de cuentos publicados.
 - `POST /api/v1/biblioteca/admin/misiones/:missionId/lecturas` agrega un cuento publicado a la misión sin duplicarlo.
 
-El 04/11/2026 se cargaron en la base de exposición 14 cuentos y misiones sintéticos distintos, distribuidos 2/3/3/3/3 entre M1–M5; cada misión tiene su propio cuento, una pregunta y una habilidad compatible con su mundo. La verificación también confirmó cinco reglas de insignia DEMO. El contenido lleva una licencia que indica que es sintético, no validado pedagógicamente y no apto para estudiantes reales.
+El 05/11/2026 la base de exposición quedó con 15 cuentos y misiones sintéticos distintos, tres por cada mundo M1–M5; cada misión tiene su propio cuento, al menos una pregunta y habilidades compatibles con su mundo. La verificación confirma cinco reglas de insignia DEMO. El contenido lleva una licencia que indica que es sintético, no validado pedagógicamente y no apto para estudiantes reales.
 
 El catálogo base define cinco mundos y el parámetro establece tres misiones completadas para avanzar; el contenido sintético cargado sirve para demostrar esa progresión, pero no reemplaza las propuestas editoriales pendientes de revisión docente. El fixture base de integración conserva una misión técnica independiente con tres cuentos.
 
 ## Pendientes de aceptación
 
-- Para una exposición ya hay al menos tres misiones técnicas por mundo en la base aislada. Para uso con estudiantes reales, siguen pendientes la selección y aprobación pedagógica de cuentos, preguntas, misiones y reglas de insignia.
+- Para la exposición hay exactamente tres misiones DEMO por mundo en la base aislada. Para uso con estudiantes reales, siguen pendientes la selección y aprobación pedagógica de cuentos, preguntas, misiones y reglas de insignia.
 - Hay una propuesta de 15 misiones, tres por mundo, marcada como borrador en `../../PROPUESTA_MISIONES_AVENTURA_REVISION_PEDAGOGICA.md`; cuentos y objetivos requieren revisión antes de cargarse.
 - Hay una [propuesta de cinco insignias de mundo](../../PROPUESTA_INSIGNIAS_AVENTURA_REVISION_PEDAGOGICA.md), marcada como borrador para revisión. La lógica técnica de otorgamiento está implementada y probada; las cinco reglas de demo están cargadas únicamente en la base aislada y no autorizan uso real.
 - Diagnóstico ya implementa el inicio y la ubicación. Hay preguntas R2 sintéticas en la copia aislada de integración, pero el banco editorial para exposición sigue pendiente de aprobación.
@@ -40,8 +40,9 @@ El catálogo base define cinco mundos y el parámetro establece tres misiones co
 - `test:adventure:badges` pasó: no otorga por ubicación diagnóstica, otorga tras cumplir las condiciones del mundo y no duplica insignias al repetir la sincronización. La prueba usa una transacción que revierte sus fixtures.
 - La integración escolar pasó otras 13 validaciones en la misma instancia aislada. MariaDB y las API se habían detenido después de esas pruebas; el 04/11 se volvieron a iniciar con el lanzador aislado y continúan disponibles para la aceptación manual.
 - El 04/11 pasaron `demo:validate-expo-adventure` (14 historias, balance 2/3/3/3/3 y pistas sin respuesta literal), `demo:seed-expo-adventure` y `demo:verify-expo-adventure`. El sembrador valida base, puerto, datadir y API antes de escribir; la verificación confirma 14 misiones/cuentos y cinco reglas de insignia técnicas DEMO.
+- El 05/11 se agregó la tercera misión sintética de M1. `demo:validate-expo-adventure` pasó con 15 historias y balance 3/3/3/3/3; `demo:seed-expo-adventure` confirmó 15 cuentos/misiones, y `demo:verify-expo-adventure` verificó exactamente tres misiones DEMO por mundo, cuentos únicos y compatibilidad de todas las preguntas.
 - El 04/11 se repitieron las validaciones con la API aislada encendida: `demo:verify-expo-accounts` confirmó estudiante, familia, progreso vinculado y docente, además del HTTP 409 esperado con `detail` mientras el diagnóstico inicial siga pendiente; `demo:verify-expo-adventure` confirmó el catálogo; `demo:verify-expo-admin` confirmó MFA y permisos; `test:adventure:badges` confirmó otorgamiento e idempotencia con fixtures revertidos.
-- `npm run check` volvió a pasar después del ajuste del verificador. La aceptación visual del APK integrado en el teléfono continúa pendiente porque ADB no enumera dispositivos.
+- El 05/11 `npm run check` pasó con el verificador actualizado. La aceptación visual del APK integrado en el teléfono continúa pendiente y el usuario decidió hacerla después.
 - Android: `:app:assembleDebug` y `:app:lintDebug` terminaron con `BUILD SUCCESSFUL` usando el JDK 17 y el SDK instalados; lint reportó 11 advertencias y ningún error. `:data:testDebugUnitTest` pasó con 46 pruebas.
 - No se consultó ni modificó `bd_lectura`.
 - APK integrado actual para la exposición: `../../ENTREGA_EXPO_20261103/LectoAventura-expo.apk`; SHA-256 `a5545a907fc0ccbaa72b18c2e33d524fc344fc69f6bbd9dc437942c35651cff9`. Usa `127.0.0.1:3000` con el reenvío ADB del iniciador. Los APK de diagnóstico y de Módulo 6 de noviembre 2 son checkpoints anteriores.
