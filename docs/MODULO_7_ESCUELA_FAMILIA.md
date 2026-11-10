@@ -1,6 +1,6 @@
 # Módulo 7: Escuela y familia
 
-Estado al 05/11/2026: backend implementado y validado. `npm run check` pasa; `npm test` pasa 58/58.
+Estado al 10/11/2026: backend implementado y validado. Tipos, lint y formato aprobados; 61/61 pruebas unitarias y 26/26 pruebas E2E IAM. La evidencia consolidada está en [la entrega actual](ENTREGA_20261110.md).
 
 ## Endpoints y servicios ampliados
 
@@ -14,8 +14,8 @@ Estado al 05/11/2026: backend implementado y validado. `npm run check` pasa; `np
 ## Validación integrada y aceptación pendiente
 
 - `test:school:integration` pasa 16 validaciones contra la base aislada. La carga de 39 estudiantes válidos y una fila inválida genera PIN y reporta la fila 41.
-- El detalle de aula con 40 estudiantes mide p95 de 29,3 ms, por debajo del objetivo de 1,5 s.
-- `test:reading:integration` pasa 16 validaciones, incluidos perfiles familiares, consentimiento, recomendaciones y 60 respuestas de lectura. El p95 HTTP es 77,82 ms y la huella de la base de contenido de referencia permanece igual.
+- El detalle de aula con 40 estudiantes mide p95 de 30,4 ms, por debajo del objetivo de 1,5 s.
+- `test:reading:integration` pasa 17 validaciones, incluidos perfiles familiares, consentimiento, recomendaciones, conservación de cuentos terminados tras una nueva publicación y 78 respuestas de lectura. El p95 HTTP es 277,92 ms y la huella de la base de contenido de referencia permanece igual.
 - La prueba de lectura selecciona cuatro cuentos fixture para los recorridos; el catálogo de prueba contiene 19 cuentos publicados.
 - El tiempo de lectura familiar es una aproximación por duración de sesión, acotada a una hora; no es una métrica exacta de tiempo activo.
-- Pendientes de aceptación manual: cuentas representativas, impresión A4 y prueba completa desde Android en el celular. El usuario pospuso la prueba del celular hasta disponer de cable.
+- Las cuentas de exposición de estudiante, docente, familiar y administrador con MFA pasaron sus verificaciones HTTP el 10/11. Pendientes de aceptación manual: impresión A4 y prueba completa desde Android en el celular, pospuesta por el usuario.
