@@ -90,7 +90,7 @@ export class MysqlProgress {
       );
     });
     const [totals] = await c.query<RowDataPacket[]>(
-      `SELECT (SELECT COUNT(DISTINCT version_lectura_id) FROM lectura_sesion_lectura WHERE estudiante_id=? AND estado='FINALIZADA') AS lecturasCompletadas,
+      `SELECT (SELECT COUNT(DISTINCT v.lectura_id) FROM lectura_sesion_lectura s JOIN contenido_version_lectura v ON v.id=s.version_lectura_id WHERE s.estudiante_id=? AND s.estado='FINALIZADA') AS lecturasCompletadas,
        (SELECT COUNT(*) FROM lectura_respuesta r JOIN lectura_sesion_lectura s ON s.id=r.sesion_id WHERE s.estudiante_id=? AND r.estado='PENDIENTE_REVISION') AS pendientesRevision`,
       [studentId, studentId],
     );
@@ -102,6 +102,101 @@ export class MysqlProgress {
         actividadesValoradas: skills.reduce((total, skill) => total + skill.itemsContados, 0),
       },
     };
+  }
+
+  async synchronizeMany(c: PoolConnection, studentIds: string[]): Promise<void> {
+    if (!studentIds.length) return;
+    const placeholders = studentIds.map(() => '?').join(',');
+    const [active] = await c.query<RowDataPacket[]>(
+      `SELECT id FROM iam_perfil_estudiante WHERE id IN (${placeholders}) AND estado='ACTIVO' ORDER BY id FOR UPDATE`,
+      studentIds,
+    );
+    if (active.length !== studentIds.length) throw new ForbiddenException('Perfil no disponible.');
+    const [pending] = await c.query<RowDataPacket[]>(
+      `SELECT s.estudiante_id AS estudianteId,r.id,r.habilidad,r.puntaje_item,i.dificultad
+       FROM lectura_respuesta r JOIN lectura_sesion_lectura s ON s.id=r.sesion_id
+       JOIN contenido_item i ON i.id=r.item_id
+       LEFT JOIN lectura_valoracion_rubrica vr ON vr.respuesta_id=r.id
+       LEFT JOIN progreso_historial_maestria h ON h.evento_origen=r.id
+       WHERE s.estudiante_id IN (${placeholders}) AND h.id IS NULL AND r.puntaje_item IS NOT NULL
+       AND (r.estado='VALORADA' OR r.es_correcta=1 OR
+         (r.es_correcta=0 AND EXISTS (
+           SELECT 1 FROM lectura_intento_respuesta a WHERE a.respuesta_id=r.id AND a.numero>=4
+         )))
+       ORDER BY s.estudiante_id,COALESCE(vr.creado_en,r.respondida_en),r.id`,
+      studentIds,
+    );
+    for (const item of pending) {
+      await this.record(
+        c,
+        String(item.estudianteId),
+        String(item.id),
+        item.habilidad as Skill,
+        Number(item.puntaje_item),
+        Number(item.dificultad),
+      );
+    }
+  }
+
+  async classroomProfiles(
+    c: PoolConnection,
+    studentIds: string[],
+  ): Promise<Map<string, Awaited<ReturnType<MysqlProgress['profile']>>>> {
+    type Profile = Awaited<ReturnType<MysqlProgress['profile']>>;
+    if (!studentIds.length) return new Map<string, Profile>();
+    const placeholders = studentIds.map(() => '?').join(',');
+    const [diagnostics] = await c.query<RowDataPacket[]>(
+      `SELECT estudiante_id AS estudianteId,MAX(estado='FINALIZADO') AS completado
+       FROM diagnostico_diagnostico WHERE estudiante_id IN (${placeholders}) AND tipo='INICIAL'
+       GROUP BY estudiante_id`,
+      studentIds,
+    );
+    const [masteries] = await c.query<RowDataPacket[]>(
+      `SELECT estudiante_id AS estudianteId,habilidad,valor,items_contados AS itemsContados
+       FROM progreso_maestria_habilidad WHERE estudiante_id IN (${placeholders})`,
+      studentIds,
+    );
+    const [totals] = await c.query<RowDataPacket[]>(
+      `SELECT s.estudiante_id AS estudianteId,
+       COUNT(DISTINCT CASE WHEN s.estado='FINALIZADA' THEN v.lectura_id END) AS lecturasCompletadas,
+       COUNT(DISTINCT CASE WHEN r.estado='PENDIENTE_REVISION' THEN r.id END) AS pendientesRevision
+       FROM lectura_sesion_lectura s LEFT JOIN lectura_respuesta r ON r.sesion_id=s.id
+       JOIN contenido_version_lectura v ON v.id=s.version_lectura_id
+       WHERE s.estudiante_id IN (${placeholders}) GROUP BY s.estudiante_id`,
+      studentIds,
+    );
+    const diagnosticByStudent = new Map(
+      diagnostics.map((row) => [String(row.estudianteId), Number(row.completado) === 1]),
+    );
+    const masteryByStudent = new Map<string, RowDataPacket[]>();
+    for (const row of masteries) {
+      const id = String(row.estudianteId);
+      masteryByStudent.set(id, [...(masteryByStudent.get(id) ?? []), row]);
+    }
+    const totalsByStudent = new Map(totals.map((row) => [String(row.estudianteId), row]));
+    const result = new Map<string, Profile>();
+    for (const id of studentIds) {
+      const rows = masteryByStudent.get(id) ?? [];
+      const skills = SKILLS.map((skill) => {
+        const row = rows.find((item) => item.habilidad === skill);
+        return skillProfile(
+          skill,
+          Number(row?.valor ?? 0),
+          Number(row?.itemsContados ?? 0),
+          diagnosticByStudent.get(id) ?? false,
+        );
+      });
+      const total = totalsByStudent.get(id);
+      result.set(id, {
+        habilidades: skills,
+        resumen: {
+          lecturasCompletadas: Number(total?.lecturasCompletadas ?? 0),
+          pendientesRevision: Number(total?.pendientesRevision ?? 0),
+          actividadesValoradas: skills.reduce((sum, skill) => sum + skill.itemsContados, 0),
+        },
+      });
+    }
+    return result;
   }
 
   async recommendations(
@@ -123,7 +218,8 @@ export class MysqlProgress {
     const [candidates] = await c.query<RowDataPacket[]>(
       `WITH candidates AS (SELECT v.id,v.titulo,v.dificultad,
        EXISTS (SELECT 1 FROM contenido_version_habilidad h WHERE h.version_id=v.id AND h.habilidad=?) AS practica,
-       EXISTS (SELECT 1 FROM lectura_sesion_lectura s WHERE s.estudiante_id=? AND s.version_lectura_id=v.id AND s.estado='FINALIZADA') AS leida,
+       EXISTS (SELECT 1 FROM lectura_sesion_lectura s JOIN contenido_version_lectura completed ON completed.id=s.version_lectura_id
+         WHERE s.estudiante_id=? AND completed.lectura_id=v.lectura_id AND s.estado='FINALIZADA') AS leida,
        EXISTS (SELECT 1 FROM escuela_asignacion a JOIN escuela_asignacion_destinatario d ON d.asignacion_id=a.id
          JOIN escuela_matricula ma ON ma.aula_id=a.aula_id AND ma.estudiante_id=d.estudiante_id AND ma.estado='ACTIVA'
          JOIN escuela_aula au ON au.id=a.aula_id AND au.estado='ACTIVA'

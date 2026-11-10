@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { performance } = require('node:perf_hooks');
 const { randomUUID, randomBytes, createHash } = require('node:crypto');
 const jwt = require('jsonwebtoken');
 require('dotenv').config({ quiet: true });
@@ -10,136 +11,21 @@ function pass(message) {
   console.log('PASS ' + message);
 }
 
-// Fixture técnica exclusiva de esta base aislada. No representa contenido validado
-// y nunca debe copiarse ni activarse en la base de demostración o producción.
-async function seedDiagnosticFixture(c) {
-  const [available] = await c.query(
-    "SELECT b.habilidad,COUNT(*) AS total FROM diagnostico_banco_item b JOIN contenido_item i ON i.id=b.item_contenido_id JOIN contenido_version_lectura v ON v.id=i.version_id AND v.estado='PUBLICADO' WHERE b.rango_edad='R3' AND b.activo=TRUE AND i.modalidad='SELECCION' GROUP BY b.habilidad",
-  );
-  if (
+// Las pruebas no publican relleno en el banco usado por la exposición.
+async function verifyDiagnosticBank(c) {
+  const { STUDENT_ITEM_SQL } = require('../dist/modules/contenido/student-item-sql.js');
+  const [available] =
+    await c.query(`SELECT b.habilidad,COUNT(*) AS total FROM diagnostico_banco_item b
+    JOIN contenido_item i ON i.id=b.item_contenido_id JOIN contenido_actividad a ON a.id=i.actividad_id
+    JOIN contenido_version_lectura v ON v.id=i.version_id AND v.estado='PUBLICADO'
+    WHERE b.rango_edad='R3' AND b.activo=TRUE AND i.modalidad='SELECCION' AND a.tipo<>'DEFIENDE_RESPUESTA'
+      AND ${STUDENT_ITEM_SQL} GROUP BY b.habilidad`);
+  assert.ok(
     ['LIT', 'INF', 'VOC', 'CRI', 'ARG'].every(
-      (skill) => Number(available.find((item) => item.habilidad === skill)?.total ?? 0) >= 3,
-    )
-  )
-    return;
-
-  const title = '[Fixture] Diagnóstico técnico R3';
-  const [[existing]] = await c.query(
-    "SELECT id FROM contenido_version_lectura WHERE titulo=? AND estado='PUBLICADO' LIMIT 1",
-    [title],
+      (skill) => Number(available.find((item) => item.habilidad === skill)?.total || 0) >= 3,
+    ),
+    'Preparar el banco coherente con npm run demo:seed-reading-content; nunca generar preguntas técnicas como relleno.',
   );
-  if (existing) return;
-
-  const [[source]] = await c.query(
-    "SELECT id,autor_id,revisor_id,dificultad,tipo_texto FROM contenido_version_lectura WHERE estado='PUBLICADO' AND rango_edad='R3' ORDER BY id LIMIT 1",
-  );
-  assert.ok(source, 'La copia de prueba debe tener una lectura R3 publicada');
-  assert.ok(source.revisor_id && source.revisor_id !== source.autor_id);
-  const readingId = randomUUID();
-  const versionId = randomUUID();
-  const [[versionNumber]] = await c.query(
-    'SELECT COALESCE(MAX(numero),0)+1 AS numero FROM contenido_version_lectura WHERE lectura_id=?',
-    [readingId],
-  );
-  const skills = ['LIT', 'INF', 'VOC', 'CRI', 'ARG'];
-  await c.beginTransaction();
-  try {
-    await c.execute('INSERT INTO contenido_lectura(id,autor_id) VALUES (?,?)', [
-      readingId,
-      source.autor_id,
-    ]);
-    await c.execute(
-      "INSERT INTO contenido_version_lectura(id,lectura_id,numero,autor_id,titulo,autor_credito,rango_edad,dificultad,tematica,tipo_texto,licencia,estado) VALUES (?,?,?,?,?,'Equipo de pruebas técnicas','R3',?,'Prueba técnica',?,'Uso interno exclusivo de pruebas técnicas.','BORRADOR')",
-      [
-        versionId,
-        readingId,
-        versionNumber.numero,
-        source.autor_id,
-        title,
-        source.dificultad,
-        source.tipo_texto,
-      ],
-    );
-    await c.execute(
-      'INSERT INTO contenido_version_habilidad(version_id,habilidad) SELECT ?,habilidad FROM contenido_version_habilidad WHERE version_id=?',
-      [versionId, source.id],
-    );
-    const [sentences] = await c.query(
-      'SELECT orden,parrafo,texto FROM contenido_oracion WHERE version_id=? ORDER BY orden',
-      [source.id],
-    );
-    assert.ok(sentences.length, 'La lectura R3 de prueba debe tener texto');
-    for (const sentence of sentences)
-      await c.execute(
-        'INSERT INTO contenido_oracion(id,version_id,orden,parrafo,texto) VALUES (?,?,?,?,?)',
-        [randomUUID(), versionId, sentence.orden, sentence.parrafo, sentence.texto],
-      );
-
-    const bankItems = [];
-    for (const [skillIndex, skill] of skills.entries()) {
-      for (let question = 1; question <= 3; question++) {
-        const activityId = randomUUID();
-        const itemId = randomUUID();
-        const correctOptionId = randomUUID();
-        const distractorOptionId = randomUUID();
-        const bankItemId = randomUUID();
-        const order = 500 + skillIndex * 3 + question;
-
-        await c.execute(
-          "INSERT INTO contenido_actividad(id,version_id,momento,tipo,orden,instrucciones) VALUES (?,?, 'DESPUES','SELECCION',?,'Pregunta sintética técnica; no usar con estudiantes.')",
-          [activityId, versionId, order],
-        );
-        await c.execute(
-          "INSERT INTO contenido_item(id,actividad_id,version_id,habilidad,modalidad,dificultad,enunciado,explicacion_modelada,orden) VALUES (?,?,?,?,'SELECCION',1,?,?,1)",
-          [
-            itemId,
-            activityId,
-            versionId,
-            skill,
-            `Ítem técnico ${skill}-${question}; no usar con estudiantes.`,
-            'Explicación sintética de integración; no es contenido pedagógico.',
-          ],
-        );
-        await c.execute(
-          'INSERT INTO contenido_opcion_item(id,item_id,orden,texto) VALUES (?,?,1,?),(?,?,2,?)',
-          [
-            correctOptionId,
-            itemId,
-            'Opción técnica marcada correcta',
-            distractorOptionId,
-            itemId,
-            'Opción técnica marcada incorrecta',
-          ],
-        );
-        await c.execute('INSERT INTO contenido_clave_item(item_id,clave) VALUES (?,?)', [
-          itemId,
-          JSON.stringify({ correctas: [correctOptionId] }),
-        ]);
-        await c.execute('INSERT INTO contenido_pista(id,item_id,nivel,texto) VALUES (?,?,1,?)', [
-          randomUUID(),
-          itemId,
-          'Pista técnica para la prueba de integración.',
-        ]);
-        bankItems.push([bankItemId, itemId, skill]);
-      }
-    }
-    await c.execute("UPDATE contenido_version_lectura SET estado='EN_REVISION' WHERE id=?", [
-      versionId,
-    ]);
-    await c.execute(
-      "UPDATE contenido_version_lectura SET estado='PUBLICADO',revisor_id=? WHERE id=?",
-      [source.revisor_id, versionId],
-    );
-    for (const [bankItemId, itemId, skill] of bankItems)
-      await c.execute(
-        "INSERT INTO diagnostico_banco_item(id,item_contenido_id,rango_edad,habilidad,activo) VALUES (?,?,'R3',?,TRUE)",
-        [bankItemId, itemId, skill],
-      );
-    await c.commit();
-  } catch (error) {
-    await c.rollback();
-    throw error;
-  }
 }
 
 async function main() {
@@ -382,13 +268,59 @@ async function main() {
       await request('POST', `/aulas/${classId}/estudiantes`, studentBody, 201),
       enrollment,
     );
-    await seedDiagnosticFixture(c);
+    await verifyDiagnosticBank(c);
+
+    const csvRows = ['alias,anioNacimiento,mesNacimiento,avatarCodigo'];
+    for (let number = 1; number <= 39; number++)
+      csvRows.push(`CSV${String(number).padStart(2, '0')},2017,6,`);
+    csvRows.push('FilaInvalida,2017,13,BUHO');
+    const csvImport = await request(
+      'POST',
+      `/aulas/${classId}/matriculas/importacion`,
+      { csv: csvRows.join('\r\n') },
+      201,
+    );
+    assert.equal(csvImport.resumen.creados, 39);
+    assert.equal(csvImport.resumen.rechazados, 1);
+    assert.equal(csvImport.creados.length, 39);
+    assert.equal(csvImport.rechazados[0].fila, 41);
+    assert.ok(csvImport.creados.every((student) => /^\d{4}$/.test(student.pin)));
+    assert.equal(new Set(csvImport.creados.map((student) => student.pin)).size, 39);
+    pass('CSV matricula 39 estudiantes, informa la fila inválida y genera PIN');
     pass('matrícula con consentimiento y reintento idempotente');
 
     const [[reading]] = await c.query(
-      "SELECT v.id,v.titulo FROM contenido_version_lectura v WHERE v.estado='PUBLICADO' AND EXISTS (SELECT 1 FROM contenido_item i WHERE i.version_id=v.id AND i.modalidad='ESCRITURA') ORDER BY v.id LIMIT 1",
+      "SELECT v.id,v.lectura_id AS lecturaId,v.titulo FROM contenido_version_lectura v WHERE v.estado='PUBLICADO' AND EXISTS (SELECT 1 FROM contenido_item i WHERE i.version_id=v.id AND i.modalidad='ESCRITURA') ORDER BY v.id LIMIT 1",
     );
     assert.ok(reading, 'La copia de pruebas debe tener una lectura publicada');
+    const [[world]] = await c.query('SELECT id FROM aventura_mundo ORDER BY orden LIMIT 1');
+    assert.ok(world, 'La copia de pruebas debe tener mundos de aventura');
+    const testMissionTitle = '[Fixture] M7 teacher';
+    let [[testMission]] = await c.query('SELECT id FROM aventura_mision WHERE titulo=? LIMIT 1', [
+      testMissionTitle,
+    ]);
+    if (!testMission) {
+      const [[nextOrder]] = await c.query(
+        'SELECT COALESCE(MAX(orden),0)+1 AS orden FROM aventura_mision WHERE mundo_id=?',
+        [world.id],
+      );
+      testMission = { id: randomUUID() };
+      await c.query('INSERT INTO aventura_mision(id,mundo_id,titulo,orden) VALUES (?,?,?,?)', [
+        testMission.id,
+        world.id,
+        testMissionTitle,
+        nextOrder.orden,
+      ]);
+    }
+    const [[missionReading]] = await c.query(
+      'SELECT lectura_id FROM aventura_mision_lectura WHERE mision_id=? AND lectura_id=?',
+      [testMission.id, reading.lecturaId],
+    );
+    if (!missionReading)
+      await c.query(
+        'INSERT INTO aventura_mision_lectura(mision_id,lectura_id,orden) VALUES (?,?,1)',
+        [testMission.id, reading.lecturaId],
+      );
     const assignmentId = randomUUID();
     const assignmentBody = {
       id: assignmentId,
@@ -403,6 +335,21 @@ async function main() {
     assert.equal(Number(beforeReview.asignaciones[0].destinatarios), 1);
     assert.equal(Number(beforeReview.asignaciones[0].completadas || 0), 0);
     assert.equal(beforeReview.estudiantes[0].habilidades.length, 5);
+    assert.equal(beforeReview.estudiantes.length, 40);
+    const detailLatenciesMs = [];
+    for (let sample = 0; sample < 20; sample++) {
+      const startedAt = performance.now();
+      const detail = await request('GET', `/aulas/${classId}`);
+      detailLatenciesMs.push(performance.now() - startedAt);
+      assert.equal(detail.estudiantes.length, 40);
+    }
+    detailLatenciesMs.sort((left, right) => left - right);
+    const detailP95Ms = detailLatenciesMs[Math.ceil(detailLatenciesMs.length * 0.95) - 1];
+    assert.ok(
+      detailP95Ms < 1500,
+      `p95 del detalle para 40 estudiantes fue ${detailP95Ms.toFixed(1)} ms`,
+    );
+    pass(`p95 del detalle para 40 estudiantes: ${detailP95Ms.toFixed(1)} ms`);
     pass('asignación de lectura a estudiantes del aula y perfil con cinco habilidades');
 
     const childSession = await request(
@@ -433,6 +380,9 @@ async function main() {
       );
       assert.equal(next.item.numero, question);
       assert.ok(next.item.opciones.length >= 2);
+      assert.ok(next.item.contexto.length > 0);
+      assert.doesNotMatch(next.item.enunciado, /ítem de integración|ítem técnico/i);
+      assert.ok(next.item.opciones.every((option) => !/opción técnica/i.test(option.texto)));
       assert.ok(!('clave' in next.item));
       const [[keyRow]] = await c.query(
         'SELECT k.clave FROM contenido_clave_item k JOIN diagnostico_banco_item b ON b.item_contenido_id=k.item_id WHERE b.id=?',
@@ -476,16 +426,72 @@ async function main() {
     const adventure = await request('GET', '/aventura/mapa', undefined, 200, childToken);
     assert.equal(adventure.mundos.length, 5);
     assert.equal(adventure.mundos[0].estado, 'DISPONIBLE');
-    pass('mapa personalizado con el primer mundo disponible');
+    const assignableMissions = await request('GET', `/aulas/${classId}/misiones-disponibles`);
+    assert.ok(assignableMissions.misiones.some((mission) => mission.id === testMission.id));
+    await request(
+      'POST',
+      `/aulas/${classId}/asignaciones`,
+      {
+        id: randomUUID(),
+        misionId: testMission.id,
+        titulo: 'Mision de prueba docente',
+        fechaLimite: new Date(Date.now() + 7 * 86400000).toISOString(),
+        estudianteIds: [studentId],
+      },
+      201,
+    );
+    const assignedAdventure = await request('GET', '/aventura/mapa', undefined, 200, childToken);
+    const assignedMission = assignedAdventure.mundos
+      .flatMap((item) => item.misiones)
+      .find((mission) => mission.id === testMission.id);
+    assert.equal(assignedMission.asignadaPorDocente, true);
+    pass('mapa disponible y etiqueta de mision docente para el estudiante');
 
     const passportBefore = await request('GET', '/yo/pasaporte', undefined, 200, childToken);
     assert.equal(passportBefore.puntos, 0);
     assert.equal(passportBefore.nivelLector, 0);
     pass('pasaporte lector inicial con puntos y nivel reales');
 
+    const [[diagnosticChallengeFixture]] = await c.query(
+      `SELECT i.id,i.habilidad FROM diagnostico_banco_item d
+       JOIN contenido_item i ON i.id=d.item_contenido_id
+       JOIN contenido_version_lectura v ON v.id=i.version_id
+       WHERE d.rango_edad='R3' AND i.habilidad='LIT'
+         AND i.modalidad='SELECCION' AND v.estado='ARCHIVADO'
+       ORDER BY (i.enunciado LIKE 'Ítem de integración %') DESC,i.id LIMIT 1`,
+    );
+    assert.ok(
+      diagnosticChallengeFixture,
+      'Debe existir una versión anterior para probar el reemplazo del reto pendiente.',
+    );
+    await c.query(
+      `INSERT INTO gamificacion_reto_diario(id,estudiante_id,fecha_lima,item_id,habilidad)
+       VALUES (?,?,DATE(DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 5 HOUR)),?,?)`,
+      [
+        randomUUID(),
+        studentId,
+        diagnosticChallengeFixture.id,
+        diagnosticChallengeFixture.habilidad,
+      ],
+    );
     const dailyChallenge = await request('GET', '/yo/reto-del-dia', undefined, 200, childToken);
     assert.equal(dailyChallenge.habilidad, 'LIT');
     assert.equal(dailyChallenge.estado, 'PENDIENTE');
+    assert.notEqual(
+      dailyChallenge.actividad.itemId,
+      diagnosticChallengeFixture.id,
+      'Debe reemplazar el ítem técnico anterior.',
+    );
+    assert.ok(dailyChallenge.contexto.length > 0, 'El reto debe incluir el texto de lectura.');
+    assert.doesNotMatch(
+      dailyChallenge.actividad.enunciado,
+      /ítem de integración|ítem técnico/i,
+      'El reto no debe usar preguntas sintéticas del banco de diagnóstico.',
+    );
+    assert.ok(
+      dailyChallenge.actividad.opciones.every((option) => !/opción técnica/i.test(option.texto)),
+      'El reto no debe mostrar opciones sintéticas del banco de diagnóstico.',
+    );
     const [[challengeKeyRow]] = await c.query(
       'SELECT clave FROM contenido_clave_item WHERE item_id=?',
       [dailyChallenge.actividad.itemId],
@@ -522,7 +528,9 @@ async function main() {
       childToken,
     );
     assert.equal(challengeReplay.yaCompletado, true);
-    pass('reto diario personalizado, corrección de respuesta e idempotencia de puntos');
+    pass(
+      'reto diario repara el ítem de prueba pendiente, usa texto publicado y otorga puntos idempotentes',
+    );
 
     const readingSession = await request(
       'POST',
@@ -547,8 +555,10 @@ async function main() {
       'SELECT id,habilidad,modalidad FROM contenido_item WHERE version_id=? ORDER BY id',
       [reading.id],
     );
+    let evidenceResponseId;
     for (const item of readingItems) {
       const responseId = randomUUID();
+      evidenceResponseId ??= responseId;
       const key = randomUUID();
       await c.query(
         "INSERT INTO lectura_respuesta(id,sesion_id,item_id,habilidad,modalidad,contenido,es_correcta,pistas_usadas,puntaje_item,estado,idempotency_key) VALUES (?,?,?,?,?,'{}',TRUE,0,1,'ENVIADA',?)",
@@ -559,6 +569,15 @@ async function main() {
         [randomUUID(), responseId, randomUUID()],
       );
     }
+    const [[evidenceSentence]] = await c.query(
+      'SELECT id FROM contenido_oracion WHERE version_id=? ORDER BY orden LIMIT 1',
+      [reading.id],
+    );
+    if (evidenceSentence && evidenceResponseId)
+      await c.query(
+        'INSERT INTO lectura_evidencia_seleccionada(respuesta_id,oracion_id) VALUES (?,?)',
+        [evidenceResponseId, evidenceSentence.id],
+      );
     const finished = await request(
       'POST',
       `/sesiones-lectura/${readingSession.id}/finalizar`,
@@ -570,7 +589,10 @@ async function main() {
     );
     assert.equal(finished.estado, 'FINALIZADA');
     const completedAssignment = await request('GET', `/aulas/${classId}`);
-    assert.equal(Number(completedAssignment.asignaciones[0].completadas), 1);
+    assert.equal(
+      Number(completedAssignment.asignaciones.find((item) => item.id === assignmentId).completadas),
+      1,
+    );
     const passportAfter = await request('GET', '/yo/pasaporte', undefined, 200, childToken);
     assert.ok(passportAfter.puntos >= 35);
     assert.equal(passportAfter.lecturasCompletadas, 1);
@@ -632,6 +654,17 @@ async function main() {
       ),
     );
     assert.equal(afterReview.pendientesRevision, 0);
+    const studentHistory = await request(
+      'GET',
+      `/aulas/${classId}/estudiantes/${studentId}/detalle`,
+    );
+    const completedSession = studentHistory.sesiones.find(
+      (session) => session.id === readingSession.id,
+    );
+    assert.ok(completedSession);
+    assert.equal(completedSession.tasaAciertoSinPista, 100);
+    assert.ok(completedSession.respuestas.some((answer) => answer.evidencias.length > 0));
+    pass('detalle individual, aciertos sin pistas y evidencia seleccionada');
     pass('rúbrica, idempotencia de revisión y actualización de progreso del alumno');
 
     console.log(`Validaciones escolares completadas: ${checks}. Base usada: ${database}`);

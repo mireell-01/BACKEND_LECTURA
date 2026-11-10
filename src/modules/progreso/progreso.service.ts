@@ -3,6 +3,15 @@ import { RowDataPacket } from 'mysql2/promise';
 import { DatabaseService } from '../../platform/database/database.service';
 import { Actor } from '../iam/domain/entities/identity';
 import { MysqlProgress } from './infrastructure/mysql-progress';
+import type { Skill } from './domain/mastery';
+
+const FAMILY_ADVICE: Record<Skill, string> = {
+  LIT: 'Después de leer, busquen juntos una oración que cuente el dato más importante.',
+  INF: 'Pregúntale qué cree que siente el personaje y qué detalle del cuento le dio esa idea.',
+  VOC: 'Elijan una palabra nueva del cuento, conversen sobre su significado e inventen una frase.',
+  CRI: 'Conversen sobre una decisión del personaje y qué otra opción habría podido elegir.',
+  ARG: 'Pregúntale si está de acuerdo con una idea del cuento y anímale a explicar por qué.',
+};
 
 @Injectable()
 export class ProgresoService {
@@ -53,18 +62,49 @@ export class ProgresoService {
          ORDER BY p.alias,p.id`,
         [actor.id, actor.id, actor.id],
       );
-      const perfiles = [];
-      for (const student of students) {
+      const studentIds = students.map((student) => String(student.id));
+      await this.progress.synchronizeMany(c, studentIds);
+      const profiles = await this.progress.classroomProfiles(c, studentIds);
+      const readingTimes = new Map<string, number>();
+      if (studentIds.length) {
+        const placeholders = studentIds.map(() => '?').join(',');
+        const [rows] = await c.query<RowDataPacket[]>(
+          `SELECT estudiante_id AS estudianteId,
+           COALESCE(SUM(GREATEST(0,LEAST(3600,TIMESTAMPDIFF(
+             SECOND,GREATEST(iniciada_en,DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 7 DAY)),finalizada_en
+           )))),0) AS tiempoLectura7DiasSegundos
+           FROM lectura_sesion_lectura
+           WHERE estudiante_id IN (${placeholders}) AND estado='FINALIZADA'
+           AND finalizada_en>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 7 DAY)
+           GROUP BY estudiante_id`,
+          studentIds,
+        );
+        for (const row of rows) {
+          readingTimes.set(String(row.estudianteId), Number(row.tiempoLectura7DiasSegundos));
+        }
+      }
+      const perfiles = students.map((student) => {
         const id = String(student.id);
-        await this.progress.synchronize(c, id);
-        const profile = await this.progress.profile(c, id);
-        perfiles.push({
+        const profile = profiles.get(id)!;
+        const recomendacionesAcompanamiento = profile.habilidades
+          .filter((skill) => skill.aReforzar)
+          .map((skill) => ({
+            codigo: skill.codigo,
+            habilidad: skill.nombre,
+            consejo: FAMILY_ADVICE[skill.codigo],
+          }));
+        return {
           id,
           alias: String(student.alias),
           avatarCodigo: String(student.avatarCodigo),
           ...profile,
-        });
-      }
+          resumen: {
+            ...profile.resumen,
+            tiempoLectura7DiasSegundos: readingTimes.get(id) ?? 0,
+          },
+          recomendacionesAcompanamiento,
+        };
+      });
       await c.commit();
       return { perfiles };
     } catch (error) {

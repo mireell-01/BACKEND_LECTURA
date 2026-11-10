@@ -1,11 +1,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const mysql = require('mysql2/promise');
+const { isIsolatedDatabaseName } = require('./isolated-database-name.cjs');
 const requestedDatabase = process.env.DB_NAME;
 require('dotenv').config({ quiet: true });
 
 async function main() {
-  if (!requestedDatabase || !/^bd_lectura_(?:mod[23]_)?test_[a-zA-Z0-9_]+$/.test(requestedDatabase))
+  if (!isIsolatedDatabaseName(requestedDatabase))
     throw new Error(
       'Defina DB_NAME explícitamente con una base aislada de pruebas. La base activa no está permitida.',
     );

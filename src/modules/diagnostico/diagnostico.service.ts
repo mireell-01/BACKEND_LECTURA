@@ -19,6 +19,7 @@ import {
 import { SKILL_NAMES, SKILLS, Skill } from '../progreso/domain/mastery';
 import { AventuraService } from '../aventura/aventura.service';
 import { diagnosticFeedback } from './domain/diagnostic-feedback';
+import { STUDENT_ITEM_SQL } from '../contenido/student-item-sql';
 
 type AgeRange = 'R1' | 'R2' | 'R3';
 const ITEMS_PER_SKILL: Record<AgeRange, number> = { R1: 2, R2: 3, R3: 3 };
@@ -141,6 +142,8 @@ export class DiagnosticoService {
            AND i.modalidad='SELECCION' AND a.tipo<>'DEFIENDE_RESPUESTA'
            AND EXISTS(SELECT 1 FROM contenido_clave_item k WHERE k.item_id=i.id)
            AND (SELECT COUNT(*) FROM contenido_opcion_item o WHERE o.item_id=i.id)>=2
+           AND EXISTS(SELECT 1 FROM contenido_oracion o WHERE o.version_id=v.id)
+           AND ${STUDENT_ITEM_SQL}
          ORDER BY RAND()`,
         [range],
       );
@@ -185,6 +188,7 @@ export class DiagnosticoService {
       if (diagnostic.estado === 'PAUSADO') {
         await c.query("UPDATE diagnostico_diagnostico SET estado='EN_CURSO' WHERE id=?", [id]);
         diagnostic.estado = 'EN_CURSO';
+        summary.estado = 'EN_CURSO';
       }
       const [assigned] = await c.query<RowDataPacket[]>(
         `SELECT da.orden,b.id AS bancoId,b.habilidad,i.id AS itemId,i.version_id AS versionId,
@@ -194,10 +198,16 @@ export class DiagnosticoService {
          JOIN contenido_item i ON i.id=b.item_contenido_id
          JOIN contenido_actividad a ON a.id=i.actividad_id AND a.version_id=i.version_id
          JOIN contenido_version_lectura v ON v.id=i.version_id
-         WHERE da.diagnostico_id=? AND da.orden=? AND v.estado='PUBLICADO' LIMIT 1`,
+         WHERE da.diagnostico_id=? AND da.orden=? AND v.estado='PUBLICADO' AND ${STUDENT_ITEM_SQL} LIMIT 1`,
         [id, Number(diagnostic.posicion) + 1],
       );
-      if (!assigned[0]) return { ...summary, item: null };
+      if (!assigned[0]) {
+        if (summary.respondidos < summary.total)
+          throw new ServiceUnavailableException(
+            'Esta pregunta está en revisión. Tu progreso está guardado; inténtalo de nuevo más tarde.',
+          );
+        return { ...summary, item: null };
+      }
       const item = assigned[0]!;
       const [options] = await c.query<RowDataPacket[]>(
         'SELECT id,texto FROM contenido_opcion_item WHERE item_id=? ORDER BY orden',
@@ -286,7 +296,8 @@ export class DiagnosticoService {
          JOIN diagnostico_banco_item b ON b.id=da.banco_item_id
          JOIN contenido_item i ON i.id=b.item_contenido_id
          JOIN contenido_version_lectura v ON v.id=i.version_id AND v.estado='PUBLICADO'
-         WHERE da.diagnostico_id=? AND da.banco_item_id=? AND da.orden=? LIMIT 1`,
+         JOIN contenido_actividad a ON a.id=i.actividad_id
+         WHERE da.diagnostico_id=? AND da.banco_item_id=? AND da.orden=? AND ${STUDENT_ITEM_SQL} LIMIT 1`,
         [id, itemId, Number(diagnostic.posicion) + 1],
       );
       if (!current[0]) throw new ConflictException('Responde el ítem que aparece en pantalla.');

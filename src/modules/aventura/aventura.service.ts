@@ -171,15 +171,24 @@ export class AventuraService {
       );
       const [missions] = await c.query<RowDataPacket[]>(
         `SELECT mi.id,mi.mundo_id AS mundoId,mi.titulo,mi.orden,p.estado,
+         COALESCE(docente.asignadaPorDocente,0) AS asignadaPorDocente,
          COUNT(DISTINCT ml.lectura_id) AS totalLecturas,
          COUNT(DISTINCT CASE WHEN s.estado='FINALIZADA' THEN ml.lectura_id END) AS lecturasCompletadas
          FROM aventura_mision mi LEFT JOIN aventura_progreso_mision p
           ON p.mision_id=mi.id AND p.estudiante_id=?
+         LEFT JOIN (
+           SELECT a.mision_id,1 AS asignadaPorDocente
+           FROM escuela_asignacion a JOIN escuela_asignacion_destinatario d ON d.asignacion_id=a.id
+           WHERE d.estudiante_id=? AND d.estado<>'COMPLETADA' AND a.estado='ACTIVA'
+             AND a.fecha_limite>=UTC_TIMESTAMP(6)
+           GROUP BY a.mision_id
+         ) docente ON docente.mision_id=mi.id
          LEFT JOIN aventura_mision_lectura ml ON ml.mision_id=mi.id
          LEFT JOIN contenido_version_lectura v ON v.lectura_id=ml.lectura_id
          LEFT JOIN lectura_sesion_lectura s ON s.version_lectura_id=v.id AND s.estudiante_id=?
-         GROUP BY mi.id,mi.mundo_id,mi.titulo,mi.orden,p.estado ORDER BY mi.mundo_id,mi.orden`,
-        [actor.id, actor.id],
+         GROUP BY mi.id,mi.mundo_id,mi.titulo,mi.orden,p.estado,docente.asignadaPorDocente
+         ORDER BY mi.mundo_id,mi.orden`,
+        [actor.id, actor.id, actor.id],
       );
       const result = worlds.map((world) => ({
         id: String(world.id),
@@ -194,6 +203,7 @@ export class AventuraService {
             titulo: String(mission.titulo),
             orden: Number(mission.orden),
             estado: String(mission.estado ?? 'PENDIENTE'),
+            asignadaPorDocente: Number(mission.asignadaPorDocente) === 1,
             totalLecturas: Number(mission.totalLecturas),
             lecturasCompletadas: Number(mission.lecturasCompletadas),
           })),

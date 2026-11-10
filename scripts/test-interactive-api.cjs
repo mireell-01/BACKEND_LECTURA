@@ -181,11 +181,14 @@ async function main() {
       familyProgress.perfiles.every((profile) => {
         assert.equal(profile.habilidades.length, 5);
         assert.equal(profile.resumen.lecturasCompletadas, 0);
+        assert.equal(profile.resumen.tiempoLectura7DiasSegundos, 0);
+        assert.deepEqual(profile.recomendacionesAcompanamiento, []);
         assert.deepEqual(Object.keys(profile).sort(), [
           'alias',
           'avatarCodigo',
           'habilidades',
           'id',
+          'recomendacionesAcompanamiento',
           'resumen',
         ]);
         return true;
@@ -204,8 +207,13 @@ async function main() {
       'Progreso familiar: perfiles vinculados, cinco habilidades y exclusión tras revocar consentimiento',
     );
     const all = await req('GET', '/biblioteca');
-    assert.equal(all.cuentos.length, 4);
-    for (const story of all.cuentos) {
+    assert.ok(all.cuentos.length >= 4, 'El catálogo debe conservar los cuentos de prueba.');
+    const colinaStory = all.cuentos.find((story) => story.titulo.includes('colina'));
+    assert.ok(colinaStory, 'Falta el cuento de prueba con ilustración interior.');
+    const fixtureTitles = new Set([...demoTitles, colinaStory.titulo]);
+    const storyFixtures = all.cuentos.filter((story) => fixtureTitles.has(story.titulo));
+    assert.equal(storyFixtures.length, 4, 'Faltan cuentos del catálogo de prueba.');
+    for (const story of storyFixtures) {
       const detail = await req('GET', '/biblioteca/' + story.versionId);
       assert.ok(detail.parrafos.length >= 3);
       for (const image of detail.imagenes) {
@@ -215,16 +223,15 @@ async function main() {
       }
     }
     assert.ok(
-      (
-        await req(
-          'GET',
-          '/biblioteca/' + all.cuentos.find((x) => x.titulo.includes('colina')).versionId,
-        )
-      ).imagenes.some((x) => x.uso === 'ILUSTRACION'),
+      (await req('GET', '/biblioteca/' + colinaStory.versionId)).imagenes.some(
+        (x) => x.uso === 'ILUSTRACION',
+      ),
     );
-    pass('Módulo 2: cuatro cuentos, textos y todas las imágenes, incluida ilustración interior');
+    pass('Módulo 2: cuentos de prueba, textos e imágenes, incluida ilustración interior');
     assert.equal((await req('GET', '/contenido/aventura')).mundos.length, 5);
-    assert.equal((await req('GET', '/biblioteca?edad=6')).cuentos.length, 1);
+    const ageSix = await req('GET', '/biblioteca?edad=6');
+    assert.ok(ageSix.cuentos.length >= 1);
+    assert.ok(ageSix.cuentos.every((story) => story.rangoEdad === 'R1'));
     pass('Módulos anteriores: cinco mundos y filtro de edad');
     assert.equal((await req('GET', '/yo/perfil-lector')).resumen.actividadesValoradas, 0);
     const diagnostic = await req('POST', '/diagnosticos', undefined, 201);
@@ -240,6 +247,9 @@ async function main() {
       );
       assert.equal(next.item.numero, question);
       assert.ok(next.item.opciones.length >= 2);
+      assert.ok(next.item.contexto.length > 0);
+      assert.doesNotMatch(next.item.enunciado, /ítem de integración|ítem técnico/i);
+      assert.ok(next.item.opciones.every((option) => !/opción técnica/i.test(option.texto)));
       assert.ok(!('clave' in next.item));
       const [[keyRow]] = await c.query(
         'SELECT k.clave FROM contenido_clave_item k JOIN diagnostico_banco_item b ON b.item_contenido_id=k.item_id WHERE b.id=?',
@@ -288,7 +298,7 @@ async function main() {
     );
     pass('Sin autenticación no se crean sesiones');
     let readingItemsValued = 0;
-    for (const [storyIndex, story] of all.cuentos.entries()) {
+    for (const [storyIndex, story] of storyFixtures.entries()) {
       const key = uuid();
       const starts = await Promise.all(
         [1, 2].map(() =>
@@ -507,7 +517,7 @@ async function main() {
     assert.equal(completedMission.lecturasCompletadas, 3);
     assert.equal(completedMission.estado, 'COMPLETADA');
     const passport = await req('GET', '/yo/pasaporte');
-    assert.equal(passport.lecturasCompletadas, all.cuentos.length);
+    assert.equal(passport.lecturasCompletadas, storyFixtures.length);
     assert.ok(passport.puntos > 0);
     pass('Aventura completa las tres lecturas de la misión y actualiza el pasaporte');
     pass(
@@ -528,11 +538,11 @@ async function main() {
       historyAnswer = uuid();
     await c.query(
       'INSERT INTO lectura_sesion_lectura(id,estudiante_id,version_lectura_id,idempotency_key) VALUES (?,?,?,?)',
-      [historySession, students[1], all.cuentos[0].versionId, uuid()],
+      [historySession, students[1], storyFixtures[0].versionId, uuid()],
     );
     const [[historicalItem]] = await c.query(
       "SELECT id,habilidad,dificultad FROM contenido_item WHERE version_id=? AND modalidad='SELECCION' ORDER BY id LIMIT 1",
-      [all.cuentos[0].versionId],
+      [storyFixtures[0].versionId],
     );
     await c.query(
       `INSERT INTO lectura_respuesta(id,sesion_id,item_id,habilidad,modalidad,contenido,es_correcta,pistas_usadas,puntaje_item,idempotency_key)
@@ -551,6 +561,57 @@ async function main() {
     );
     assert.deepEqual(await req('GET', '/yo/perfil-lector', undefined, 200, 1), imported);
     pass('Respuestas anteriores recuperadas exactamente una vez sin modificarlas');
+    const currentRiver = storyFixtures.find(
+      (story) => story.titulo === 'El mapa del río brillante',
+    );
+    const [[previousRiver]] = await c.query(
+      `SELECT old.id FROM contenido_version_lectura old
+      JOIN contenido_version_lectura current ON current.lectura_id=old.lectura_id
+      WHERE current.id=? AND old.estado='ARCHIVADO' ORDER BY old.numero DESC LIMIT 1`,
+      [currentRiver.versionId],
+    );
+    assert.ok(previousRiver);
+    const completedBeforeUpdate = uuid();
+    await c.query(
+      `INSERT INTO lectura_sesion_lectura(id,estudiante_id,version_lectura_id,idempotency_key,estado,prediccion,reflexion,finalizada_en)
+      VALUES (?,?,?,?,'FINALIZADA','Creo que cuidarán el río.','Aprendí que la comunidad colabora.',UTC_TIMESTAMP(6))`,
+      [completedBeforeUpdate, students[1], previousRiver.id, uuid()],
+    );
+    const reopened = await req(
+      'POST',
+      '/sesiones-lectura',
+      { versionId: currentRiver.versionId, idempotencyKey: uuid() },
+      201,
+      1,
+    );
+    assert.equal(
+      reopened.id,
+      completedBeforeUpdate,
+      'Publicar una corrección no debe pedir terminar otra vez el cuento.',
+    );
+    assert.equal(reopened.estado, 'FINALIZADA');
+    assert.ok(reopened.avance.respondidas <= reopened.avance.total);
+    const repeatRequest = { versionId: previousRiver.id, repetir: true, idempotencyKey: uuid() };
+    const repeated = await req('POST', '/sesiones-lectura', repeatRequest, 201, 1);
+    assert.equal(
+      repeated.versionId,
+      currentRiver.versionId,
+      'La repetición voluntaria abre el contenido corregido.',
+    );
+    assert.notEqual(repeated.id, completedBeforeUpdate);
+    assert.equal((await req('POST', '/sesiones-lectura', repeatRequest, 201, 1)).id, repeated.id);
+    await c.query(
+      "UPDATE lectura_sesion_lectura SET estado='FINALIZADA',reflexion='Releí el cuento corregido.',finalizada_en=UTC_TIMESTAMP(6) WHERE id=?",
+      [repeated.id],
+    );
+    assert.equal(
+      (await req('GET', '/yo/perfil-lector', undefined, 200, 1)).resumen.lecturasCompletadas,
+      1,
+      'Dos versiones terminadas del mismo cuento cuentan como un cuento, sin duplicar el logro.',
+    );
+    pass(
+      'Una nueva versión conserva el cuento terminado; repetir abre la versión vigente sin duplicar sesiones',
+    );
     assert.deepEqual(await sourceFingerprint(), original);
     answerTimes.sort((a, b) => a - b);
     const p95 = answerTimes[Math.ceil(answerTimes.length * 0.95) - 1];

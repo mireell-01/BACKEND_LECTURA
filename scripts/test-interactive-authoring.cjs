@@ -7,6 +7,7 @@ const { connect, base, database, verifyApi } = require('./interactive-test-confi
 async function main() {
   await verifyApi();
   const c = await connect();
+  let testVersionId;
   try {
     assert.equal((await c.query('SELECT DATABASE() name'))[0][0].name, database);
     const actors = [];
@@ -78,6 +79,7 @@ async function main() {
       },
       201,
     );
+    testVersionId = draft.versionId;
     const path = '/biblioteca/admin/' + draft.versionId + '/actividades';
     const layout = await req('GET', path);
     assert.equal(layout.oraciones.length, 4);
@@ -187,6 +189,42 @@ async function main() {
           audience: 'lectoaventura-app',
         }),
       ) - 1;
+    // Un lector nuevo debe completar el diagnóstico antes de entrar al cuento editorial.
+    await req(
+      'POST',
+      '/sesiones-lectura',
+      { versionId: draft.versionId, idempotencyKey: uuid() },
+      409,
+      reader,
+    );
+    const diagnostic = await req('POST', '/diagnosticos', undefined, 201, reader);
+    for (let index = 0; index < diagnostic.total; index++) {
+      const next = await req(
+        'GET',
+        `/diagnosticos/${diagnostic.id}/siguiente-item`,
+        undefined,
+        200,
+        reader,
+      );
+      const [[row]] = await c.query(
+        'SELECT k.clave FROM contenido_clave_item k JOIN diagnostico_banco_item b ON b.item_contenido_id=k.item_id WHERE b.id=?',
+        [next.item.itemId],
+      );
+      const key = typeof row.clave === 'string' ? JSON.parse(row.clave) : row.clave;
+      await req(
+        'POST',
+        `/diagnosticos/${diagnostic.id}/respuestas`,
+        {
+          itemId: next.item.itemId,
+          contenido: { opcionIds: key.correctas },
+          idempotencyKey: uuid(),
+        },
+        201,
+        reader,
+      );
+    }
+    await req('POST', `/diagnosticos/${diagnostic.id}/finalizar`, undefined, 201, reader);
+    console.log('PASS lector editorial completa el diagnóstico antes de abrir el cuento');
     let s = await req(
       'POST',
       '/sesiones-lectura',
@@ -295,7 +333,20 @@ async function main() {
       'PASS prueba editorial archivada únicamente en la copia aislada; catálogo conservado',
     );
   } finally {
-    await c.end();
+    try {
+      if (testVersionId) {
+        await c.query(
+          "UPDATE contenido_version_lectura SET estado='ARCHIVADO' WHERE id=? AND estado='PUBLICADO'",
+          [testVersionId],
+        );
+        await c.query(
+          'DELETE FROM aventura_mision_lectura WHERE lectura_id=(SELECT lectura_id FROM contenido_version_lectura WHERE id=?)',
+          [testVersionId],
+        );
+      }
+    } finally {
+      await c.end();
+    }
   }
 }
 main().catch((e) => {

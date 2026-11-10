@@ -1,3 +1,4 @@
+import { STUDENT_ITEM_SQL } from '../contenido/student-item-sql';
 import {
   BadRequestException,
   ConflictException,
@@ -81,7 +82,7 @@ export class ReadingService {
     const [items] = await c.query<RowDataPacket[]>(
       `SELECT i.*,a.momento,a.tipo,a.instrucciones,a.oracion_anclaje_id,o.orden AS anclajeOrden
       FROM contenido_item i JOIN contenido_actividad a ON a.id=i.actividad_id
-      LEFT JOIN contenido_oracion o ON o.id=a.oracion_anclaje_id WHERE i.version_id=?
+      LEFT JOIN contenido_oracion o ON o.id=a.oracion_anclaje_id WHERE i.version_id=? AND ${STUDENT_ITEM_SQL}
       ORDER BY FIELD(a.momento,'ANTES','DURANTE','DESPUES'),COALESCE(o.orden,0),a.orden,i.orden`,
       [versionId],
     );
@@ -120,12 +121,19 @@ export class ReadingService {
         [actor.id],
       );
       if (!profiles.length) throw new ForbiddenException();
+      const [versions] = await c.query<RowDataPacket[]>(
+        `SELECT published.id,published.lectura_id FROM contenido_version_lectura requested
+         JOIN contenido_version_lectura published ON published.lectura_id=requested.lectura_id AND published.estado='PUBLICADO'
+         WHERE requested.id=? AND (requested.estado='PUBLICADO' OR ?=TRUE)`,
+        [input.versionId, input.repetir === true],
+      );
+      const versionId = String(versions[0]?.id ?? input.versionId);
       const [same] = await c.query<RowDataPacket[]>(
         'SELECT * FROM lectura_sesion_lectura WHERE idempotency_key=?',
         [input.idempotencyKey],
       );
       if (same[0]) {
-        if (same[0].estudiante_id !== actor.id || same[0].version_lectura_id !== input.versionId)
+        if (same[0].estudiante_id !== actor.id || same[0].version_lectura_id !== versionId)
           throw new ConflictException('Identificador de solicitud ya utilizado.');
         return this.snapshot(c, await this.owned(c, actor, same[0].id as string));
       }
@@ -139,19 +147,20 @@ export class ReadingService {
       );
       if (Number(access[0]!.diagnosticDone) !== 1 && Number(access[0]!.legacyProgress) !== 1)
         throw new ConflictException('Completa el reto inicial antes de abrir tu primer cuento.');
-      const [versions] = await c.query<RowDataPacket[]>(
-        "SELECT id FROM contenido_version_lectura WHERE id=? AND estado='PUBLICADO'",
-        [input.versionId],
-      );
       if (!versions.length) throw new NotFoundException('Cuento no publicado.');
       const [existing] = await c.query<RowDataPacket[]>(
-        'SELECT id FROM lectura_sesion_lectura WHERE estudiante_id=? AND version_lectura_id=? ORDER BY iniciada_en DESC LIMIT 1',
-        [actor.id, input.versionId],
+        `SELECT s.id FROM lectura_sesion_lectura s
+         JOIN contenido_version_lectura v ON v.id=s.version_lectura_id
+         WHERE s.estudiante_id=? AND v.lectura_id=?
+         ORDER BY (s.version_lectura_id=? AND s.estado IN ('INICIADA','EN_CURSO')) DESC,
+           (s.estado='FINALIZADA') DESC,s.iniciada_en DESC,s.id LIMIT 1`,
+        [actor.id, versions[0]!.lectura_id, versionId],
       );
       if (existing[0]) {
         const s = await this.owned(c, actor, existing[0].id as string);
         if (
-          ['INICIADA', 'EN_CURSO'].includes(s.estado as string) ||
+          (s.version_lectura_id === versionId &&
+            ['INICIADA', 'EN_CURSO'].includes(s.estado as string)) ||
           (!input.repetir && s.estado === 'FINALIZADA')
         )
           return this.snapshot(c, s);
@@ -159,7 +168,7 @@ export class ReadingService {
       const id = randomUUID();
       await c.query(
         'INSERT INTO lectura_sesion_lectura(id,estudiante_id,version_lectura_id,idempotency_key,es_repeticion) VALUES (?,?,?,?,?)',
-        [id, actor.id, input.versionId, input.idempotencyKey, existing.length > 0],
+        [id, actor.id, versionId, input.idempotencyKey, existing.length > 0],
       );
       const s = await this.owned(c, actor, id);
       await this.touch(c, s);
@@ -466,8 +475,11 @@ export class ReadingService {
       'SELECT titulo,rango_edad FROM contenido_version_lectura WHERE id=?',
       [s.version_lectura_id],
     );
-    const items = await this.items(c, s.version_lectura_id as string),
-      responses = await this.responses(c, s.id as string);
+    const items = await this.items(c, s.version_lectura_id as string);
+    const visibleIds = new Set(items.map((item) => item.id));
+    const responses = (await this.responses(c, s.id as string)).filter((response) =>
+      visibleIds.has(response.item_id),
+    );
     const next = this.pending(items, responses);
     const [sentences] = await c.query<RowDataPacket[]>(
       'SELECT id,orden,parrafo,texto FROM contenido_oracion WHERE version_id=? ORDER BY orden',

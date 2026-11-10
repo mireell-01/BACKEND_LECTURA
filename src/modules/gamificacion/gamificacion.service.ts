@@ -1,3 +1,4 @@
+import { STUDENT_ITEM_SQL } from '../contenido/student-item-sql';
 import {
   BadRequestException,
   ForbiddenException,
@@ -124,6 +125,53 @@ export class GamificacionService {
     return this.today(c);
   }
 
+  // Las fixtures de integración se etiquetan como técnicas o como no aptas para estudiantes.
+  private async dailyChallengeCandidate(
+    c: PoolConnection,
+    range: string,
+    preferredSkill: string,
+    studentId: string,
+  ) {
+    const [items] = await c.query<RowDataPacket[]>(
+      `SELECT i.id,i.habilidad FROM contenido_item i
+       JOIN contenido_actividad a ON a.id=i.actividad_id AND a.version_id=i.version_id
+       JOIN contenido_version_lectura v ON v.id=i.version_id
+       WHERE v.estado='PUBLICADO' AND v.rango_edad=? AND i.modalidad='SELECCION'
+       AND a.tipo<>'DEFIENDE_RESPUESTA'
+       AND EXISTS(SELECT 1 FROM contenido_clave_item k WHERE k.item_id=i.id)
+       AND (SELECT COUNT(*) FROM contenido_opcion_item o WHERE o.item_id=i.id)>=2
+       AND EXISTS(SELECT 1 FROM contenido_oracion o WHERE o.version_id=v.id)
+       AND ${STUDENT_ITEM_SQL}
+       ORDER BY EXISTS(SELECT 1 FROM gamificacion_reto_diario old
+         WHERE old.estudiante_id=? AND old.item_id=i.id),
+         (i.habilidad=?) DESC,RAND() LIMIT 1`,
+      [range, studentId, preferredSkill],
+    );
+    return items[0];
+  }
+
+  private async isDailyChallengeItemEligible(
+    c: PoolConnection,
+    itemId: string,
+    range: string,
+    skill: string,
+  ) {
+    const [items] = await c.query<RowDataPacket[]>(
+      `SELECT i.id FROM contenido_item i
+       JOIN contenido_actividad a ON a.id=i.actividad_id AND a.version_id=i.version_id
+       JOIN contenido_version_lectura v ON v.id=i.version_id
+       WHERE i.id=? AND v.estado='PUBLICADO' AND v.rango_edad=? AND i.habilidad=?
+       AND i.modalidad='SELECCION' AND a.tipo<>'DEFIENDE_RESPUESTA'
+       AND EXISTS(SELECT 1 FROM contenido_clave_item k WHERE k.item_id=i.id)
+       AND (SELECT COUNT(*) FROM contenido_opcion_item o WHERE o.item_id=i.id)>=2
+       AND EXISTS(SELECT 1 FROM contenido_oracion o WHERE o.version_id=v.id)
+       AND ${STUDENT_ITEM_SQL}
+       LIMIT 1`,
+      [itemId, range, skill],
+    );
+    return items.length > 0;
+  }
+
   async dailyChallenge(actor: Actor) {
     this.student(actor);
     const c = await this.db.pool.getConnection();
@@ -140,6 +188,14 @@ export class GamificacionService {
         'SELECT id,item_id,habilidad,estado FROM gamificacion_reto_diario WHERE estudiante_id=? AND fecha_lima=? FOR UPDATE',
         [actor.id, date],
       );
+      const [profiles] = await c.query<RowDataPacket[]>(
+        `SELECT COALESCE(edad_registro,YEAR(CURDATE())-anio_nacimiento-(MONTH(CURDATE())<mes_nacimiento)) AS edad
+         FROM iam_perfil_estudiante WHERE id=? AND estado='ACTIVO'`,
+        [actor.id],
+      );
+      if (!profiles[0]) throw new ForbiddenException('Perfil no disponible.');
+      const age = Number(profiles[0].edad ?? 8);
+      const range = age <= 7 ? 'R1' : age <= 9 ? 'R2' : 'R3';
       if (!rows[0]) {
         const [weakest] = await c.query<RowDataPacket[]>(
           `SELECT h.codigo FROM contenido_habilidad h
@@ -148,35 +204,45 @@ export class GamificacionService {
            ORDER BY COALESCE(p.valor,0),FIELD(h.codigo,'LIT','INF','VOC','CRI','ARG') LIMIT 1`,
           [actor.id],
         );
-        const [profiles] = await c.query<RowDataPacket[]>(
-          `SELECT COALESCE(edad_registro,YEAR(CURDATE())-anio_nacimiento-(MONTH(CURDATE())<mes_nacimiento)) AS edad
-           FROM iam_perfil_estudiante WHERE id=? AND estado='ACTIVO'`,
-          [actor.id],
-        );
-        if (!profiles[0]) throw new ForbiddenException('Perfil no disponible.');
-        const age = Number(profiles[0].edad ?? 8);
-        const range = age <= 7 ? 'R1' : age <= 9 ? 'R2' : 'R3';
         const skill = String(weakest[0]?.codigo ?? 'LIT');
-        const [items] = await c.query<RowDataPacket[]>(
-          `SELECT i.id FROM contenido_item i
-           JOIN contenido_actividad a ON a.id=i.actividad_id AND a.version_id=i.version_id
-           JOIN contenido_version_lectura v ON v.id=i.version_id
-           WHERE v.estado='PUBLICADO' AND v.rango_edad=? AND i.habilidad=? AND i.modalidad='SELECCION'
-           AND a.tipo<>'DEFIENDE_RESPUESTA'
-           AND EXISTS(SELECT 1 FROM contenido_clave_item k WHERE k.item_id=i.id)
-           AND (SELECT COUNT(*) FROM contenido_opcion_item o WHERE o.item_id=i.id)>=2
-           ORDER BY EXISTS(SELECT 1 FROM gamificacion_reto_diario old
-             WHERE old.estudiante_id=? AND old.item_id=i.id),RAND() LIMIT 1`,
-          [range, skill, actor.id],
-        );
-        if (!items[0])
+        const item = await this.dailyChallengeCandidate(c, range, skill, actor.id);
+        if (!item)
           throw new ServiceUnavailableException(
             'Todavía no hay una actividad publicada para tu reto del día.',
           );
         await c.query(
           `INSERT IGNORE INTO gamificacion_reto_diario(id,estudiante_id,fecha_lima,item_id,habilidad)
            VALUES (?,?,?,?,?)`,
-          [randomUUID(), actor.id, date, items[0].id, skill],
+          [randomUUID(), actor.id, date, item.id, item.habilidad],
+        );
+        [rows] = await c.query<RowDataPacket[]>(
+          'SELECT id,item_id,habilidad,estado FROM gamificacion_reto_diario WHERE estudiante_id=? AND fecha_lima=? FOR UPDATE',
+          [actor.id, date],
+        );
+      } else if (
+        rows[0]!.estado === 'PENDIENTE' &&
+        !(await this.isDailyChallengeItemEligible(
+          c,
+          String(rows[0]!.item_id),
+          range,
+          String(rows[0]!.habilidad),
+        ))
+      ) {
+        const challenge = rows[0]!;
+        const replacement = await this.dailyChallengeCandidate(
+          c,
+          range,
+          String(challenge.habilidad),
+          actor.id,
+        );
+        if (!replacement)
+          throw new ServiceUnavailableException(
+            'Todavía no hay una actividad publicada para tu reto del día.',
+          );
+        await c.query(
+          `UPDATE gamificacion_reto_diario SET item_id=?,habilidad=?
+           WHERE id=? AND estado='PENDIENTE'`,
+          [replacement.id, replacement.habilidad, challenge.id],
         );
         [rows] = await c.query<RowDataPacket[]>(
           'SELECT id,item_id,habilidad,estado FROM gamificacion_reto_diario WHERE estudiante_id=? AND fecha_lima=? FOR UPDATE',

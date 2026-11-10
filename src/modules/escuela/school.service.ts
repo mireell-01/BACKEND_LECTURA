@@ -10,7 +10,13 @@ import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { DatabaseService } from '../../platform/database/database.service';
 import { Actor, IdentitySecurity, validateBirth, validatePin } from '../iam/public-api';
 import { MysqlProgress, Skill } from '../progreso/public-api';
-import { classCode, CLASS_CODE_ALPHABET, rubricScore, RUBRIC } from './domain/school-policy';
+import {
+  classCode,
+  CLASS_CODE_ALPHABET,
+  parseCsvRecords,
+  rubricScore,
+  RUBRIC,
+} from './domain/school-policy';
 import {
   AssignReadingDto,
   CreateClassDto,
@@ -212,6 +218,214 @@ export class SchoolService {
       return { id: input.id, alias, codigoAula: room.codigo };
     });
   }
+  private randomPin(year: number, used: Set<string>) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const pin = String(randomInt(10000)).padStart(4, '0');
+      try {
+        validatePin(pin, year);
+        if (!used.has(pin)) {
+          used.add(pin);
+          return pin;
+        }
+      } catch {
+        continue;
+      }
+    }
+    throw new Error('No pudimos generar un PIN seguro.');
+  }
+  async importStudents(actor: Actor, classId: string, csv: string) {
+    this.teacher(actor);
+    let records: string[][];
+    try {
+      records = parseCsvRecords(csv);
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'El CSV no es válido.',
+      );
+    }
+    if (records.length < 2)
+      throw new BadRequestException('Incluye encabezados y al menos una fila.');
+    if (records.length - 1 > 60)
+      throw new BadRequestException('El archivo admite hasta 60 filas de estudiantes.');
+    const headers = records[0]!.map((value) =>
+      value
+        .trim()
+        .toLocaleLowerCase('es-PE')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, ''),
+    );
+    const required = ['alias', 'anionacimiento', 'mesnacimiento', 'avatarcodigo'];
+    if (
+      headers.length !== required.length ||
+      new Set(headers).size !== required.length ||
+      required.some((header) => !headers.includes(header))
+    )
+      throw new BadRequestException(
+        'Usa las columnas alias, anioNacimiento, mesNacimiento y avatarCodigo.',
+      );
+    const column = Object.fromEntries(headers.map((header, index) => [header, index]));
+    const rejected: { fila: number; alias: string; motivo: string }[] = [];
+    const prepared: {
+      fila: number;
+      id: string;
+      alias: string;
+      aliasKey: string;
+      year: number;
+      month: number;
+      avatar: string;
+      pin: string;
+      pinHash: string;
+    }[] = [];
+    const seenAliases = new Set<string>();
+    const usedPins = new Set<string>();
+    const validAvatars = new Set(['BUHO', 'ZORRO', 'CONEJO', 'OSO', 'GATO', 'COLIBRI']);
+    for (const [index, row] of records.slice(1).entries()) {
+      const fila = index + 2;
+      const alias = (row[column.alias!] ?? '').trim();
+      const reject = (motivo: string) => rejected.push({ fila, alias, motivo });
+      if (row.length !== headers.length) {
+        reject('La fila tiene una cantidad distinta de columnas.');
+        continue;
+      }
+      const aliasKey = alias.normalize('NFKC').toLocaleLowerCase('es-PE');
+      const hasControlCharacter = Array.from(alias).some((character) => {
+        const codePoint = character.codePointAt(0)!;
+        return codePoint < 0x20 || (codePoint >= 0x7f && codePoint <= 0x9f);
+      });
+      if (!alias || Array.from(alias).length > 60 || hasControlCharacter) {
+        reject('El alias es obligatorio y debe tener hasta 60 caracteres.');
+        continue;
+      }
+      if (seenAliases.has(aliasKey)) {
+        reject('El alias está repetido en el archivo.');
+        continue;
+      }
+      const yearText = (row[column.anionacimiento!] ?? '').trim();
+      const monthText = (row[column.mesnacimiento!] ?? '').trim();
+      if (!/^\d{4}$/.test(yearText) || !/^\d{1,2}$/.test(monthText)) {
+        reject('Escribe un año de cuatro cifras y un mes del 1 al 12.');
+        continue;
+      }
+      const year = Number(yearText);
+      const month = Number(monthText);
+      const avatar = (row[column.avatarcodigo!] ?? '').trim().toUpperCase() || 'BUHO';
+      if (!validAvatars.has(avatar)) {
+        reject('El avatar no está en el catálogo permitido.');
+        continue;
+      }
+      let pin: string;
+      try {
+        validateBirth(year, month, this.security.now());
+        pin = this.randomPin(year, usedPins);
+      } catch (error) {
+        reject(error instanceof Error ? error.message : 'La fecha de nacimiento no es válida.');
+        continue;
+      }
+      seenAliases.add(aliasKey);
+      prepared.push({
+        fila,
+        id: randomUUID(),
+        alias,
+        aliasKey,
+        year,
+        month,
+        avatar,
+        pin,
+        pinHash: await this.security.hash(pin),
+      });
+    }
+
+    return this.tx(async (c) => {
+      const room = await this.classroom(c, actor, classId, true);
+      const [consents] = await c.query<RowDataPacket[]>(
+        `SELECT id FROM iam_consentimiento WHERE id=? AND otorgante_id=?
+         AND tipo='INSTITUCIONAL' AND revocado_en IS NULL FOR UPDATE`,
+        [room.consentimiento_id, actor.id],
+      );
+      if (!consents.length)
+        throw new ForbiddenException('La autorización institucional ya no está vigente.');
+      const [[count]] = await c.query<RowDataPacket[]>(
+        "SELECT COUNT(*) AS n FROM escuela_matricula WHERE aula_id=? AND estado='ACTIVA'",
+        [classId],
+      );
+      let enrollmentCount = Number(count!.n);
+      const aliasesInClass = new Set<string>();
+      if (prepared.length) {
+        const [existing] = await c.query<RowDataPacket[]>(
+          `SELECT LOWER(p.alias) AS alias FROM escuela_matricula m
+           JOIN iam_perfil_estudiante p ON p.id=m.estudiante_id
+           WHERE m.aula_id=? AND m.estado='ACTIVA' AND p.estado='ACTIVO'
+           AND LOWER(p.alias) IN (${prepared.map(() => '?').join(',')}) FOR UPDATE`,
+          [classId, ...prepared.map((student) => student.aliasKey)],
+        );
+        for (const row of existing) aliasesInClass.add(String(row.alias));
+      }
+      const created: {
+        fila: number;
+        id: string;
+        alias: string;
+        avatarCodigo: string;
+        pin: string;
+      }[] = [];
+      for (const student of prepared) {
+        if (aliasesInClass.has(student.aliasKey)) {
+          rejected.push({
+            fila: student.fila,
+            alias: student.alias,
+            motivo: 'El alias ya existe en el aula.',
+          });
+          continue;
+        }
+        if (enrollmentCount >= 45) {
+          rejected.push({
+            fila: student.fila,
+            alias: student.alias,
+            motivo: 'El aula admite hasta 45 estudiantes.',
+          });
+          continue;
+        }
+        await c.query(
+          `INSERT INTO iam_perfil_estudiante(id,alias,anio_nacimiento,mes_nacimiento,avatar_codigo,pin_hash,responsable_principal_id,consentimiento_id)
+           VALUES (?,?,?,?,?,?,?,?)`,
+          [
+            student.id,
+            student.alias,
+            student.year,
+            student.month,
+            student.avatar,
+            student.pinHash,
+            actor.id,
+            room.consentimiento_id,
+          ],
+        );
+        await c.query(
+          'INSERT INTO escuela_matricula(id,aula_id,estudiante_id,anio_lectivo) VALUES (?,?,?,?)',
+          [randomUUID(), classId, student.id, room.anio_lectivo],
+        );
+        await this.audit(
+          c,
+          actor,
+          'ESTUDIANTE_MATRICULADO_CSV',
+          'iam_perfil_estudiante',
+          student.id,
+        );
+        created.push({
+          fila: student.fila,
+          id: student.id,
+          alias: student.alias,
+          avatarCodigo: student.avatar,
+          pin: student.pin,
+        });
+        aliasesInClass.add(student.aliasKey);
+        enrollmentCount++;
+      }
+      return {
+        resumen: { creados: created.length, rechazados: rejected.length },
+        creados: created,
+        rechazados: rejected,
+      };
+    });
+  }
   async detail(actor: Actor, classId: string) {
     return this.tx(async (c) => {
       const room = await this.classroom(c, actor, classId);
@@ -220,11 +434,18 @@ export class SchoolService {
          JOIN iam_perfil_estudiante p ON p.id=m.estudiante_id WHERE m.aula_id=? AND m.estado='ACTIVA' ORDER BY p.id`,
         [classId],
       );
-      const estudiantes = [];
-      for (const student of students) {
-        if (student.estado === 'ACTIVO') await this.progress.synchronize(c, String(student.id));
-        estudiantes.push({ ...student, ...(await this.progress.profile(c, String(student.id))) });
-      }
+      const studentIds = students.map((student) => String(student.id));
+      await this.progress.synchronizeMany(
+        c,
+        students
+          .filter((student) => student.estado === 'ACTIVO')
+          .map((student) => String(student.id)),
+      );
+      const profiles = await this.progress.classroomProfiles(c, studentIds);
+      const estudiantes = students.map((student) => ({
+        ...student,
+        ...profiles.get(String(student.id))!,
+      }));
       const [asignaciones] = await c.query<RowDataPacket[]>(
         `SELECT a.id,a.titulo,a.fecha_limite AS fechaLimite,a.estado,COUNT(d.estudiante_id) AS destinatarios,
          SUM(d.estado='COMPLETADA') AS completadas FROM escuela_asignacion a
@@ -251,6 +472,129 @@ export class SchoolService {
         rubrica: RUBRIC,
         pendientesRevision: Number(pending[0]!.n),
       };
+    });
+  }
+  async studentHistory(actor: Actor, classId: string, studentId: string) {
+    return this.tx(async (c) => {
+      await this.classroom(c, actor, classId);
+      const [members] = await c.query<RowDataPacket[]>(
+        `SELECT p.id,p.alias FROM escuela_matricula m
+         JOIN iam_perfil_estudiante p ON p.id=m.estudiante_id
+         WHERE m.aula_id=? AND m.estudiante_id=? AND m.estado='ACTIVA' AND p.estado='ACTIVO'`,
+        [classId, studentId],
+      );
+      if (!members.length) throw new NotFoundException('Estudiante no encontrado en esta aula.');
+      const [sessions] = await c.query<RowDataPacket[]>(
+        `SELECT s.id,s.version_lectura_id AS versionId,v.titulo,s.estado,
+         DATE_FORMAT(s.iniciada_en,'%Y-%m-%dT%H:%i:%s') AS iniciadaEn,
+         DATE_FORMAT(s.finalizada_en,'%Y-%m-%dT%H:%i:%s') AS finalizadaEn,
+         COUNT(r.id) AS cantidadRespuestas,
+         SUM(r.es_correcta IS NOT NULL AND r.pistas_usadas=0) AS respuestasSinPista,
+         SUM(r.es_correcta=1 AND r.pistas_usadas=0) AS correctasSinPista,
+         SUM(r.pistas_usadas) AS pistasUsadas
+         FROM lectura_sesion_lectura s
+         JOIN contenido_version_lectura v ON v.id=s.version_lectura_id
+         LEFT JOIN lectura_respuesta r ON r.sesion_id=s.id
+         WHERE s.estudiante_id=?
+         GROUP BY s.id,s.version_lectura_id,v.titulo,s.estado,s.iniciada_en,s.finalizada_en
+         ORDER BY s.iniciada_en DESC,s.id DESC LIMIT 20`,
+        [studentId],
+      );
+      const sessionIds = sessions.map((session) => String(session.id));
+      const answers: RowDataPacket[] = [];
+      if (sessionIds.length) {
+        const [rows] = await c.query<RowDataPacket[]>(
+          `SELECT r.id,r.sesion_id AS sesionId,r.habilidad,i.enunciado,r.es_correcta AS correcta,
+           r.pistas_usadas AS pistasUsadas,o.texto AS evidencia
+           FROM lectura_respuesta r
+           JOIN lectura_sesion_lectura s ON s.id=r.sesion_id
+           JOIN contenido_item i ON i.id=r.item_id
+           LEFT JOIN lectura_evidencia_seleccionada e ON e.respuesta_id=r.id
+           LEFT JOIN contenido_oracion o ON o.id=e.oracion_id AND o.version_id=s.version_lectura_id
+           WHERE r.sesion_id IN (${sessionIds.map(() => '?').join(',')})
+           ORDER BY s.iniciada_en DESC,r.respondida_en,r.id,o.orden`,
+          sessionIds,
+        );
+        answers.push(...rows);
+      }
+      const byAnswer = new Map<
+        string,
+        {
+          id: string;
+          enunciado: string;
+          habilidad: string;
+          correcta: boolean | null;
+          pistasUsadas: number;
+          evidencias: string[];
+          sesionId: string;
+        }
+      >();
+      for (const answer of answers) {
+        const id = String(answer.id);
+        let mapped = byAnswer.get(id);
+        if (!mapped) {
+          mapped = {
+            id,
+            sesionId: String(answer.sesionId),
+            enunciado: String(answer.enunciado),
+            habilidad: String(answer.habilidad),
+            correcta: answer.correcta === null ? null : Boolean(answer.correcta),
+            pistasUsadas: Number(answer.pistasUsadas),
+            evidencias: [],
+          };
+          byAnswer.set(id, mapped);
+        }
+        if (answer.evidencia !== null && answer.evidencia !== undefined) {
+          const evidence = String(answer.evidencia);
+          if (!mapped.evidencias.includes(evidence)) mapped.evidencias.push(evidence);
+        }
+      }
+      return {
+        estudiante: { id: String(members[0]!.id), alias: String(members[0]!.alias) },
+        sesiones: sessions.map((session) => {
+          const respuestasSinPista = Number(session.respuestasSinPista ?? 0);
+          const correctas = Number(session.correctasSinPista ?? 0);
+          return {
+            id: String(session.id),
+            versionId: String(session.versionId),
+            titulo: String(session.titulo),
+            estado: String(session.estado),
+            iniciadaEn: String(session.iniciadaEn),
+            finalizadaEn: session.finalizadaEn ? String(session.finalizadaEn) : null,
+            cantidadRespuestas: Number(session.cantidadRespuestas ?? 0),
+            tasaAciertoSinPista: respuestasSinPista
+              ? Math.round((correctas / respuestasSinPista) * 1000) / 10
+              : null,
+            pistasUsadas: Number(session.pistasUsadas ?? 0),
+            respuestas: [...byAnswer.values()]
+              .filter((answer) => answer.sesionId === String(session.id))
+              .map((answer) => ({
+                id: answer.id,
+                enunciado: answer.enunciado,
+                habilidad: answer.habilidad,
+                correcta: answer.correcta,
+                pistasUsadas: answer.pistasUsadas,
+                evidencias: answer.evidencias,
+              })),
+          };
+        }),
+      };
+    });
+  }
+  async assignableMissions(actor: Actor, classId: string) {
+    return this.tx(async (c) => {
+      await this.classroom(c, actor, classId);
+      const [missions] = await c.query<RowDataPacket[]>(
+        `SELECT mi.id,mi.titulo,m.codigo AS mundo
+         FROM aventura_mision mi JOIN aventura_mundo m ON m.id=mi.mundo_id
+         WHERE EXISTS (
+           SELECT 1 FROM aventura_mision_lectura ml
+           JOIN contenido_version_lectura v ON v.lectura_id=ml.lectura_id AND v.estado='PUBLICADO'
+           WHERE ml.mision_id=mi.id
+         )
+         ORDER BY m.orden,mi.orden LIMIT 100`,
+      );
+      return { misiones: missions };
     });
   }
   async pending(actor: Actor, classId: string) {
@@ -348,7 +692,9 @@ export class SchoolService {
     return this.tx(async (c) => {
       await this.classroom(c, actor, classId, true);
       const [members] = await c.query<RowDataPacket[]>(
-        "SELECT estudiante_id FROM escuela_matricula WHERE aula_id=? AND estado='ACTIVA'",
+        `SELECT m.estudiante_id FROM escuela_matricula m
+         JOIN iam_perfil_estudiante p ON p.id=m.estudiante_id AND p.estado='ACTIVO'
+         WHERE m.aula_id=? AND m.estado='ACTIVA'`,
         [classId],
       );
       if (input.estudianteIds.some((id) => !members.some((m) => m.estudiante_id === id)))
@@ -358,9 +704,14 @@ export class SchoolService {
             "SELECT id FROM contenido_version_lectura WHERE id=? AND estado='PUBLICADO'",
             [input.versionId],
           )
-        : await c.query<RowDataPacket[]>('SELECT id FROM aventura_mision WHERE id=?', [
-            input.misionId,
-          ]);
+        : await c.query<RowDataPacket[]>(
+            `SELECT mi.id FROM aventura_mision mi WHERE mi.id=? AND EXISTS (
+              SELECT 1 FROM aventura_mision_lectura ml
+              JOIN contenido_version_lectura v ON v.lectura_id=ml.lectura_id AND v.estado='PUBLICADO'
+              WHERE ml.mision_id=mi.id
+            )`,
+            [input.misionId],
+          );
       if (!content.length) throw new NotFoundException('Contenido no disponible.');
       const [old] = await c.query<RowDataPacket[]>('SELECT * FROM escuela_asignacion WHERE id=?', [
         input.id,

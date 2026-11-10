@@ -32,6 +32,9 @@ export class SchoolStudentDto {
   @IsString() @Matches(/^\d{4}$/) pin!: string;
   @IsString() @IsIn(['BUHO', 'ZORRO', 'CONEJO', 'OSO', 'GATO', 'COLIBRI']) avatarCodigo!: string;
 }
+export class ImportStudentsCsvDto {
+  @IsString() @Length(1, 100000) csv!: string;
+}
 export class AssignReadingDto {
   @IsUUID() id!: string;
   @IsOptional() @IsUUID() versionId?: string;

@@ -45,7 +45,9 @@
     "test:library:admin": "node scripts/test-library-admin.cjs",
     "test:library:phone-demo": "node scripts/seed-phone-demo.cjs",
     "test:library:link-demo": "node scripts/link-demo-stories.cjs",
-    "test:library:illustration": "node scripts/add-demo-illustration.cjs"
+    "test:library:illustration": "node scripts/add-demo-illustration.cjs",
+    "demo:seed-reading-content": "node scripts/seed-demo-reading-content.cjs",
+    "demo:verify-reading-content": "node scripts/seed-demo-reading-content.cjs --verify"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

@@ -1,7 +1,13 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { Actor, CurrentActor, IamAuthGuard } from '../../iam/public-api';
 import { SchoolService } from '../school.service';
-import { AssignReadingDto, CreateClassDto, ReviewAnswerDto, SchoolStudentDto } from './school.dto';
+import {
+  AssignReadingDto,
+  CreateClassDto,
+  ImportStudentsCsvDto,
+  ReviewAnswerDto,
+  SchoolStudentDto,
+} from './school.dto';
 
 @Controller()
 @UseGuards(IamAuthGuard)
@@ -19,12 +25,32 @@ export class SchoolController {
   @Get('aulas/:id') detail(@CurrentActor() a: Actor, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.detail(a, id);
   }
+  @Get('aulas/:id/estudiantes/:estudianteId/detalle') studentHistory(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('estudianteId', ParseUUIDPipe) studentId: string,
+  ) {
+    return this.service.studentHistory(a, id, studentId);
+  }
+  @Get('aulas/:id/misiones-disponibles') missions(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.assignableMissions(a, id);
+  }
   @Post('aulas/:id/estudiantes') enroll(
     @CurrentActor() a: Actor,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() b: SchoolStudentDto,
   ) {
     return this.service.enroll(a, id, b);
+  }
+  @Post('aulas/:id/matriculas/importacion') importStudents(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: ImportStudentsCsvDto,
+  ) {
+    return this.service.importStudents(a, id, b.csv);
   }
   @Post('aulas/:id/asignaciones') assign(
     @CurrentActor() a: Actor,
