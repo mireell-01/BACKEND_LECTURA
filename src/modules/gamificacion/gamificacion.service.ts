@@ -126,6 +126,7 @@ export class GamificacionService {
   }
 
   // Las fixtures de integración se etiquetan como técnicas o como no aptas para estudiantes.
+  // Se prefiere la edad del estudiante; si no hay preguntas de su edad, se usa otra para no dejarlo sin reto.
   private async dailyChallengeCandidate(
     c: PoolConnection,
     range: string,
@@ -136,13 +137,13 @@ export class GamificacionService {
       `SELECT i.id,i.habilidad FROM contenido_item i
        JOIN contenido_actividad a ON a.id=i.actividad_id AND a.version_id=i.version_id
        JOIN contenido_version_lectura v ON v.id=i.version_id
-       WHERE v.estado='PUBLICADO' AND v.rango_edad=? AND i.modalidad='SELECCION'
+       WHERE v.estado='PUBLICADO' AND i.modalidad='SELECCION'
        AND a.tipo<>'DEFIENDE_RESPUESTA'
        AND EXISTS(SELECT 1 FROM contenido_clave_item k WHERE k.item_id=i.id)
        AND (SELECT COUNT(*) FROM contenido_opcion_item o WHERE o.item_id=i.id)>=2
        AND EXISTS(SELECT 1 FROM contenido_oracion o WHERE o.version_id=v.id)
        AND ${STUDENT_ITEM_SQL}
-       ORDER BY EXISTS(SELECT 1 FROM gamificacion_reto_diario old
+       ORDER BY (v.rango_edad=?) DESC,EXISTS(SELECT 1 FROM gamificacion_reto_diario old
          WHERE old.estudiante_id=? AND old.item_id=i.id),
          (i.habilidad=?) DESC,RAND() LIMIT 1`,
       [range, studentId, preferredSkill],
@@ -257,8 +258,8 @@ export class GamificacionService {
          (SELECT clave FROM contenido_clave_item k WHERE k.item_id=i.id) AS clave
          FROM contenido_item i JOIN contenido_actividad a ON a.id=i.actividad_id AND a.version_id=i.version_id
          JOIN contenido_version_lectura v ON v.id=i.version_id
-         WHERE i.id=? AND v.estado='PUBLICADO'`,
-        [challenge.item_id],
+         WHERE i.id=? AND (v.estado='PUBLICADO' OR ?<>'PENDIENTE')`,
+        [challenge.item_id, String(challenge.estado)],
       );
       if (!items[0])
         throw new ServiceUnavailableException('La actividad del reto ya no está disponible.');
@@ -395,6 +396,46 @@ export class GamificacionService {
     } finally {
       c.release();
     }
+  }
+
+  /**
+   * Liga semanal del aula: solo compañeros del mismo aula activa, con alias y avatar, ordenados por los
+   * puntos ganados desde el lunes (hora de Lima). No se exponen identificadores de otros estudiantes.
+   */
+  async league(actor: Actor) {
+    this.student(actor);
+    const [rooms] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT a.id,a.nombre FROM escuela_matricula m JOIN escuela_aula a ON a.id=m.aula_id
+       WHERE m.estudiante_id=? AND m.estado='ACTIVA' AND a.estado='ACTIVA' ORDER BY m.creado_en DESC LIMIT 1`,
+      [actor.id],
+    );
+    if (!rooms[0]) return { enAula: false, aula: null, participantes: [] };
+    const [rows] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT p.id,p.alias,p.avatar_codigo AS avatar,
+       COALESCE((SELECT SUM(g.puntos) FROM gamificacion_asiento_puntos g WHERE g.estudiante_id=p.id
+         AND g.fecha_lima>=DATE_SUB(DATE(DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 5 HOUR)),
+           INTERVAL WEEKDAY(DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 5 HOUR)) DAY)),0) AS puntos
+       FROM escuela_matricula m JOIN iam_perfil_estudiante p ON p.id=m.estudiante_id
+       WHERE m.aula_id=? AND m.estado='ACTIVA' AND p.estado='ACTIVO'
+       ORDER BY puntos DESC,p.alias LIMIT 45`,
+      [rooms[0].id],
+    );
+    let posicion = 0;
+    let anterior: number | null = null;
+    const participantes = rows.map((row, index) => {
+      const puntos = Number(row.puntos);
+      // Mismos puntos, mismo puesto.
+      if (anterior === null || puntos !== anterior) posicion = index + 1;
+      anterior = puntos;
+      return {
+        posicion,
+        alias: String(row.alias),
+        avatarCodigo: String(row.avatar ?? 'BUHO'),
+        puntos,
+        soyYo: row.id === actor.id,
+      };
+    });
+    return { enAula: true, aula: String(rooms[0].nombre), participantes };
   }
 
   async passport(actor: Actor) {

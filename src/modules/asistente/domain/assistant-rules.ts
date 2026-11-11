@@ -325,3 +325,55 @@ export function reviewOutput(
     ? { text: SAFE_REPLY, blocked: true, reason }
     : { text, blocked: false, reason: null };
 }
+
+/** RN-19: lo mínimo que se espera de una respuesta abierta según la edad. */
+const MIN_WORDS: Record<AgeRange, number> = { R1: 3, R2: 5, R3: 10 };
+const REASONS = /\b(porque|por que|ya que|pues|por eso|debido|entonces|asi que|para que)\b/;
+const DEEPEN: Record<Skill, string> = {
+  LIT: '¿En qué parte del texto lo encontraste?',
+  INF: '¿Qué pista del texto te ayudó a darte cuenta?',
+  VOC: '¿Puedes usar esa palabra en otra oración?',
+  CRI: '¿Qué habrías hecho tú en su lugar?',
+  ARG: '¿Qué otra razón podrías dar?',
+};
+
+/**
+ * RF-075: borrador de retroalimentación para una respuesta abierta: algo que hizo bien, una sola
+ * mejora y una pregunta para profundizar. Es una propuesta para la docente; nunca llega al
+ * estudiante sin que ella la revise y la guarde con su valoración.
+ */
+export function feedbackDraft(input: {
+  answer: string;
+  range: AgeRange;
+  skill: Skill;
+  text: string[];
+}): {
+  borrador: string;
+  criterios: { palabras: number; suficiente: boolean; daRazones: boolean; usaElTexto: boolean };
+} {
+  const words = normalize(input.answer).split(' ').filter(Boolean).length;
+  const fromText = new Set(input.text.flatMap((s) => keywords(s)).filter((w) => w.length >= 4));
+  const used = new Set(keywords(input.answer).filter((w) => fromText.has(w)));
+  const criterios = {
+    palabras: words,
+    suficiente: words >= MIN_WORDS[input.range],
+    daRazones: REASONS.test(normalize(input.answer)),
+    usaElTexto: used.size >= 2,
+  };
+  const strength = criterios.usaElTexto
+    ? 'Me gusta que uses lo que dice el texto.'
+    : criterios.daRazones
+      ? 'Me gusta que expliques por qué lo piensas.'
+      : 'Gracias por compartir lo que piensas.';
+  const improvement = !criterios.suficiente
+    ? 'Intenta escribir un poco más: cuéntame tu idea con más detalle.'
+    : !criterios.daRazones
+      ? 'La próxima vez, agrega una razón con «porque…».'
+      : !criterios.usaElTexto
+        ? 'Busca en el texto una parte que respalde tu idea.'
+        : '¡Tu respuesta está muy completa!';
+  return {
+    borrador: maskBadWords(`${strength} ${improvement} ${DEEPEN[input.skill]}`).text,
+    criterios,
+  };
+}

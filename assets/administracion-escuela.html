@@ -89,7 +89,13 @@
         </div>
         <div>
           <label for="adminPassword">Contraseña</label>
-          <input id="adminPassword" type="password" autocomplete="current-password" required />
+          <input id="adminPassword" type="password" autocomplete="off" required />
+          <label
+            style="display: flex; gap: 6px; align-items: center; font-weight: 400; margin-top: 6px"
+          >
+            <input id="showPassword" type="checkbox" style="width: auto" /> Mostrar contraseña
+            <span id="passwordLength" style="margin-left: auto; opacity: 0.75">0 caracteres</span>
+          </label>
         </div>
       </div>
       <div class="row">
@@ -165,6 +171,13 @@
       function addOption(select, label, value) {
         select.add(new Option(label, value));
       }
+      // Ayuda a comprobar lo pegado: ver la contraseña y cuántos caracteres tiene.
+      el('showPassword').onchange = () => {
+        el('adminPassword').type = el('showPassword').checked ? 'text' : 'password';
+      };
+      el('adminPassword').oninput = () => {
+        el('passwordLength').textContent = el('adminPassword').value.length + ' caracteres';
+      };
       el('login').onclick = async () => {
         el('login').disabled = true;
         try {

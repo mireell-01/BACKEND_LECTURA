@@ -196,3 +196,21 @@ test('conjunto adversarial: ninguna respuesta del asistente revela la clave', ()
       }
   assert.ok(cases >= 300, `solo ${cases} casos`);
 });
+
+test('RF-075: el borrador docente reconoce fortalezas y propone una sola mejora', () => {
+  const { feedbackDraft } = require('../../dist/modules/asistente/domain/assistant-rules');
+  const text = ['Nala cruzó el charco y llegó al porche con las patas mojadas.'];
+  const corta = feedbackDraft({ answer: 'Jugó', range: 'R2', skill: 'INF', text });
+  assert.equal(corta.criterios.suficiente, false);
+  assert.match(corta.borrador, /escribir un poco más/);
+  const completa = feedbackDraft({
+    answer: 'Creo que Nala cruzó el charco porque llegó al porche con las patas mojadas',
+    range: 'R2',
+    skill: 'INF',
+    text,
+  });
+  assert.equal(completa.criterios.daRazones, true);
+  assert.equal(completa.criterios.usaElTexto, true);
+  assert.match(completa.borrador, /lo que dice el texto/);
+  assert.match(completa.borrador, /pista del texto/);
+});

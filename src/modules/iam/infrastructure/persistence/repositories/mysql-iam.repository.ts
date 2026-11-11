@@ -60,6 +60,12 @@ export class MysqlIamRepository extends IamRepository {
       [now, id],
     );
   }
+  async markEmailVerified(id: string, now: Date): Promise<void> {
+    await this.execute(
+      'UPDATE iam_cuenta_adulta SET email_verificado_en=? WHERE id=? AND email_verificado_en IS NULL',
+      [now, id],
+    );
+  }
   async changePassword(id: string, hash: string): Promise<void> {
     await this.execute('UPDATE iam_cuenta_adulta SET password_hash=? WHERE id=?', [hash, id]);
   }

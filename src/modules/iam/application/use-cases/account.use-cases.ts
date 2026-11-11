@@ -47,6 +47,10 @@ export class AccountUseCases {
         roles: [input.rol],
       };
       await repository.createAdult(adult);
+      // Sin verificación por correo (entorno sin SMTP), la cuenta se registra como verificada al
+      // crearse; así un administrador puede vincular a una docente nueva con su institución.
+      if (!this.requireEmailVerification)
+        await repository.markEmailVerified(adult.id, this.security.now());
       if (this.requireEmailVerification) {
         const token = this.security.opaque();
         await repository.saveAction({

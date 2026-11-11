@@ -58,6 +58,12 @@ export class AsistenteActivacionController {
   ) {
     return this.service.classSet(actor, id, body.activo, body.estudianteIds);
   }
+  @Get('respuestas/:id/borrador-retroalimentacion') draft(
+    @CurrentActor() actor: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.draft(actor, id);
+  }
   @Get('administracion/asistente') platformGet(@CurrentActor() actor: Actor) {
     return this.service.platformGet(actor);
   }
