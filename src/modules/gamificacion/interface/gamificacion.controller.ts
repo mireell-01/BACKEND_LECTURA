@@ -14,6 +14,11 @@ export class GamificacionController {
     return this.service.passport(actor);
   }
 
+  @Get('liga')
+  league(@CurrentActor() actor: Actor) {
+    return this.service.league(actor);
+  }
+
   @Get('reto-del-dia')
   dailyChallenge(@CurrentActor() actor: Actor) {
     return this.service.dailyChallenge(actor);

@@ -398,6 +398,46 @@ export class GamificacionService {
     }
   }
 
+  /**
+   * Liga semanal del aula: solo compañeros del mismo aula activa, con alias y avatar, ordenados por los
+   * puntos ganados desde el lunes (hora de Lima). No se exponen identificadores de otros estudiantes.
+   */
+  async league(actor: Actor) {
+    this.student(actor);
+    const [rooms] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT a.id,a.nombre FROM escuela_matricula m JOIN escuela_aula a ON a.id=m.aula_id
+       WHERE m.estudiante_id=? AND m.estado='ACTIVA' AND a.estado='ACTIVA' ORDER BY m.creado_en DESC LIMIT 1`,
+      [actor.id],
+    );
+    if (!rooms[0]) return { enAula: false, aula: null, participantes: [] };
+    const [rows] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT p.id,p.alias,p.avatar_codigo AS avatar,
+       COALESCE((SELECT SUM(g.puntos) FROM gamificacion_asiento_puntos g WHERE g.estudiante_id=p.id
+         AND g.fecha_lima>=DATE_SUB(DATE(DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 5 HOUR)),
+           INTERVAL WEEKDAY(DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 5 HOUR)) DAY)),0) AS puntos
+       FROM escuela_matricula m JOIN iam_perfil_estudiante p ON p.id=m.estudiante_id
+       WHERE m.aula_id=? AND m.estado='ACTIVA' AND p.estado='ACTIVO'
+       ORDER BY puntos DESC,p.alias LIMIT 45`,
+      [rooms[0].id],
+    );
+    let posicion = 0;
+    let anterior: number | null = null;
+    const participantes = rows.map((row, index) => {
+      const puntos = Number(row.puntos);
+      // Mismos puntos, mismo puesto.
+      if (anterior === null || puntos !== anterior) posicion = index + 1;
+      anterior = puntos;
+      return {
+        posicion,
+        alias: String(row.alias),
+        avatarCodigo: String(row.avatar ?? 'BUHO'),
+        puntos,
+        soyYo: row.id === actor.id,
+      };
+    });
+    return { enAula: true, aula: String(rooms[0].nombre), participantes };
+  }
+
   async passport(actor: Actor) {
     this.student(actor);
     const c = await this.db.pool.getConnection();

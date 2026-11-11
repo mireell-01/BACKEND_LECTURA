@@ -214,7 +214,8 @@ export class MysqlProgress {
     );
     const age = Number(profiles[0]?.edad ?? 8);
     const range = age <= 7 ? 'R1' : age <= 9 ? 'R2' : 'R3';
-    // Las consultas eligen solo contenido publicado para la edad y sin claves privadas.
+    // Las consultas eligen solo contenido publicado para la edad y sin claves privadas. Solo se recomiendan
+    // cuentos que el niño puede abrir: de mundos abiertos, libres de la biblioteca o asignados por su docente.
     const [candidates] = await c.query<RowDataPacket[]>(
       `WITH candidates AS (SELECT v.id,v.titulo,v.dificultad,
        EXISTS (SELECT 1 FROM contenido_version_habilidad h WHERE h.version_id=v.id AND h.habilidad=?) AS practica,
@@ -226,18 +227,24 @@ export class MysqlProgress {
          WHERE d.estudiante_id=? AND d.estado<>'COMPLETADA' AND a.estado='ACTIVA' AND a.fecha_limite>=UTC_TIMESTAMP(6)
          AND (a.version_lectura_id=v.id OR EXISTS (SELECT 1 FROM aventura_mision_lectura ml WHERE ml.mision_id=a.mision_id AND ml.lectura_id=v.lectura_id))) AS asignada,
        EXISTS (SELECT 1 FROM aventura_mision_lectura ml JOIN aventura_progreso_mision pm ON pm.mision_id=ml.mision_id
-         WHERE pm.estudiante_id=? AND pm.estado='EN_CURSO' AND ml.lectura_id=v.lectura_id) AS mision
+         WHERE pm.estudiante_id=? AND pm.estado='EN_CURSO' AND ml.lectura_id=v.lectura_id) AS mision,
+       (NOT EXISTS (SELECT 1 FROM aventura_mision_lectura ml WHERE ml.lectura_id=v.lectura_id)
+        OR EXISTS (SELECT 1 FROM aventura_mision_lectura ml JOIN aventura_mision mi ON mi.id=ml.mision_id
+          JOIN aventura_mundo mu ON mu.id=mi.mundo_id
+          LEFT JOIN aventura_progreso_mundo pw ON pw.mundo_id=mu.id AND pw.estudiante_id=?
+          WHERE ml.lectura_id=v.lectura_id AND (pw.estado IN ('DISPONIBLE','COMPLETADO') OR (pw.estado IS NULL AND mu.orden=1)))) AS disponible
        FROM contenido_version_lectura v WHERE v.estado='PUBLICADO' AND v.rango_edad=?
        AND EXISTS (SELECT 1 FROM contenido_item i WHERE i.version_id=v.id))
        SELECT * FROM (SELECT *, 'ASIGNADA' AS tipo FROM candidates WHERE asignada=1 ORDER BY leida,id LIMIT 1) assigned
        UNION ALL
-       SELECT * FROM (SELECT *, 'PRACTICA' AS tipo FROM candidates WHERE practica=1 ORDER BY ABS(CAST(dificultad AS SIGNED)-?),leida,id LIMIT 1) practice
+       SELECT * FROM (SELECT *, 'PRACTICA' AS tipo FROM candidates WHERE practica=1 AND (disponible=1 OR asignada=1) ORDER BY ABS(CAST(dificultad AS SIGNED)-?),leida,id LIMIT 1) practice
        UNION ALL
-       SELECT * FROM (SELECT *, 'MISION' AS tipo FROM candidates WHERE mision=1 ORDER BY leida,id LIMIT 1) mission
+       SELECT * FROM (SELECT *, 'MISION' AS tipo FROM candidates WHERE mision=1 AND (disponible=1 OR asignada=1) ORDER BY leida,id LIMIT 1) mission
        UNION ALL
-       SELECT * FROM (SELECT *, 'GENERAL' AS tipo FROM candidates ORDER BY leida,ABS(CAST(dificultad AS SIGNED)-?),id LIMIT 1) general`,
+       SELECT * FROM (SELECT *, 'GENERAL' AS tipo FROM candidates WHERE disponible=1 OR asignada=1 ORDER BY leida,ABS(CAST(dificultad AS SIGNED)-?),id LIMIT 1) general`,
       [
         weakest.codigo,
+        studentId,
         studentId,
         studentId,
         studentId,
