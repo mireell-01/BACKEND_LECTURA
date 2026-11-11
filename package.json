@@ -47,7 +47,11 @@
     "test:library:link-demo": "node scripts/link-demo-stories.cjs",
     "test:library:illustration": "node scripts/add-demo-illustration.cjs",
     "demo:seed-reading-content": "node scripts/seed-demo-reading-content.cjs",
-    "demo:verify-reading-content": "node scripts/seed-demo-reading-content.cjs --verify"
+    "demo:verify-reading-content": "node scripts/seed-demo-reading-content.cjs --verify",
+    "test:assistant:integration": "node scripts/test-assistant-api.cjs",
+    "demo:enable-assistant": "node scripts/enable-expo-assistant.cjs",
+    "demo:seed-cuentos-completos": "node scripts/seed-expo-cuentos-completos.cjs",
+    "demo:verify-cuentos-completos": "node scripts/seed-expo-cuentos-completos.cjs --verify"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

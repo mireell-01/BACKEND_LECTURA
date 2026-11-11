@@ -611,9 +611,9 @@ async function main() {
           201,
         );
       } else
-        assert.equal(
-          Number(activityCount.total),
-          1,
+        // Las versiones completas (demo:seed-cuentos-completos) agregan más preguntas del mundo.
+        assert.ok(
+          Number(activityCount.total) >= 1,
           'La lectura demo debe tener una pregunta objetivo.',
         );
 

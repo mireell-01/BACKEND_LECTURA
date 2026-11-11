@@ -1,7 +1,8 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Put, UseGuards } from '@nestjs/common';
 import { Actor } from '../../iam/domain/entities/identity';
 import { CurrentActor, IamAuthGuard } from '../../iam/interface/http/guards/iam-auth.guard';
 import { ProgresoService } from '../progreso.service';
+import { StudentAvatarDto } from './avatar.dto';
 
 @Controller('yo')
 @UseGuards(IamAuthGuard)
@@ -15,5 +16,8 @@ export class ProgresoController {
   }
   @Get('familia/perfiles-progreso') familyProfiles(@CurrentActor() actor: Actor) {
     return this.service.familyProfiles(actor);
+  }
+  @Put('avatar') avatar(@CurrentActor() actor: Actor, @Body() body: StudentAvatarDto) {
+    return this.service.changeAvatar(actor, body.avatarCodigo);
   }
 }

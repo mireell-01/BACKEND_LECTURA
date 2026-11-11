@@ -38,6 +38,17 @@ export class ProgresoService {
     }
   }
 
+  /** El estudiante elige su avatar entre los permitidos; no se piden ni guardan fotos. */
+  async changeAvatar(actor: Actor, avatarCodigo: string) {
+    if (actor.tipo !== 'ESTUDIANTE')
+      throw new ForbiddenException('Se requiere una sesión de estudiante.');
+    await this.db.pool.query(
+      "UPDATE iam_perfil_estudiante SET avatar_codigo=? WHERE id=? AND estado='ACTIVO'",
+      [avatarCodigo, actor.id],
+    );
+    return { avatarCodigo };
+  }
+
   async familyProfiles(actor: Actor) {
     if (actor.tipo !== 'ADULTO' || !actor.roles.includes('FAMILIAR'))
       throw new ForbiddenException('Se requiere una sesión familiar.');
