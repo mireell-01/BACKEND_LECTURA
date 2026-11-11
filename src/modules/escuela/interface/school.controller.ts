@@ -5,6 +5,8 @@ import {
   AssignReadingDto,
   CreateClassDto,
   ImportStudentsCsvDto,
+  JoinClassDto,
+  JoinDecisionDto,
   ReviewAnswerDto,
   SchoolStudentDto,
 } from './school.dto';
@@ -13,6 +15,25 @@ import {
 @UseGuards(IamAuthGuard)
 export class SchoolController {
   constructor(private readonly service: SchoolService) {}
+  @Get('yo/aula') myClassroom(@CurrentActor() a: Actor) {
+    return this.service.myClassroom(a);
+  }
+  @Post('yo/aula/solicitud') requestJoin(@CurrentActor() a: Actor, @Body() b: JoinClassDto) {
+    return this.service.requestJoin(a, b.codigoAula);
+  }
+  @Get('aulas/:id/solicitudes') joinRequests(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.joinRequests(a, id);
+  }
+  @Post('solicitudes-aula/:id/decision') decideJoin(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: JoinDecisionDto,
+  ) {
+    return this.service.decideJoin(a, id, b.aceptar);
+  }
   @Get('aulas/contexto') context(@CurrentActor() a: Actor) {
     return this.service.context(a);
   }

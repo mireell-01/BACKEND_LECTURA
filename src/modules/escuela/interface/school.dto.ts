@@ -1,5 +1,7 @@
+import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
+  IsBoolean,
   ArrayMinSize,
   ArrayUnique,
   IsArray,
@@ -51,4 +53,18 @@ export class AssignReadingDto {
 export class ReviewAnswerDto {
   @IsInt() @Min(1) @Max(3) nivel!: number;
   @IsOptional() @IsString() @MaxLength(1000) retroalimentacion?: string;
+}
+
+/** Código de aula que el estudiante recibe de su docente para pedir unirse. */
+export class JoinClassDto {
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsString()
+  @Matches(/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/)
+  codigoAula!: string;
+}
+/** Decisión de la docente sobre una solicitud para unirse al aula. */
+export class JoinDecisionDto {
+  @IsBoolean() aceptar!: boolean;
 }

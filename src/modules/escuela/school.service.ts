@@ -104,6 +104,138 @@ export class SchoolService {
       return { id: String(room.id), estado: 'ARCHIVADA' };
     });
   }
+  private studentOnly(actor: Actor) {
+    if (actor.tipo !== 'ESTUDIANTE')
+      throw new ForbiddenException('Se requiere una sesión de estudiante.');
+  }
+
+  /** El estudiante ve su aula actual o el estado de su última solicitud para unirse. */
+  async myClassroom(actor: Actor) {
+    this.studentOnly(actor);
+    const [rooms] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT a.nombre FROM escuela_matricula m JOIN escuela_aula a ON a.id=m.aula_id
+       WHERE m.estudiante_id=? AND m.estado='ACTIVA' AND a.estado='ACTIVA' ORDER BY m.creado_en DESC LIMIT 1`,
+      [actor.id],
+    );
+    if (rooms[0]) return { estado: 'EN_AULA', aula: String(rooms[0].nombre) };
+    const [requests] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT s.estado,a.nombre FROM escuela_solicitud_union s JOIN escuela_aula a ON a.id=s.aula_id
+       WHERE s.estudiante_id=? AND a.estado='ACTIVA' AND s.estado<>'ACEPTADA'
+       ORDER BY COALESCE(s.resuelto_en,s.creado_en) DESC LIMIT 1`,
+      [actor.id],
+    );
+    if (requests[0])
+      return { estado: String(requests[0].estado), aula: String(requests[0].nombre) };
+    return { estado: 'SIN_AULA', aula: null };
+  }
+
+  /** Con el código que le dio su docente, el estudiante pide unirse; la docente acepta o rechaza. */
+  async requestJoin(actor: Actor, code: string) {
+    this.studentOnly(actor);
+    return this.tx(async (c) => {
+      const [rooms] = await c.query<RowDataPacket[]>(
+        "SELECT id,nombre FROM escuela_aula WHERE codigo=? AND estado='ACTIVA'",
+        [code.trim().toUpperCase()],
+      );
+      if (!rooms[0])
+        throw new NotFoundException(
+          'No encontramos un aula con ese código. Revísalo con tu docente.',
+        );
+      const room = rooms[0];
+      const [active] = await c.query<RowDataPacket[]>(
+        `SELECT a.id,a.nombre FROM escuela_matricula m JOIN escuela_aula a ON a.id=m.aula_id
+         WHERE m.estudiante_id=? AND m.estado='ACTIVA' AND a.estado='ACTIVA'`,
+        [actor.id],
+      );
+      if (active.some((row) => row.id === room.id))
+        throw new ConflictException('Ya estás en esta aula.');
+      if (active[0])
+        throw new ConflictException(`Ya estás en el aula ${String(active[0].nombre)}.`);
+      await c.query(
+        `INSERT INTO escuela_solicitud_union(id,aula_id,estudiante_id) VALUES (?,?,?)
+         ON DUPLICATE KEY UPDATE estado='PENDIENTE',creado_en=CURRENT_TIMESTAMP(6),resuelto_en=NULL,resuelto_por=NULL`,
+        [randomUUID(), room.id, actor.id],
+      );
+      await c.query(
+        "INSERT INTO admin_auditoria(actor_id,actor_tipo,accion,entidad,entidad_id) VALUES (?,'ESTUDIANTE','SOLICITUD_UNION_AULA','escuela_aula',?)",
+        [actor.id, room.id],
+      );
+      return { estado: 'PENDIENTE', aula: String(room.nombre) };
+    });
+  }
+
+  /** Solicitudes pendientes de un aula propia: solo alias, avatar y edad. */
+  async joinRequests(actor: Actor, classId: string) {
+    this.teacher(actor);
+    return this.tx(async (c) => {
+      await this.classroom(c, actor, classId);
+      const [rows] = await c.query<RowDataPacket[]>(
+        `SELECT s.id,p.alias,p.avatar_codigo AS avatarCodigo,
+         COALESCE(p.edad_registro,YEAR(CURDATE())-p.anio_nacimiento) AS edad
+         FROM escuela_solicitud_union s JOIN iam_perfil_estudiante p ON p.id=s.estudiante_id
+         WHERE s.aula_id=? AND s.estado='PENDIENTE' AND p.estado='ACTIVO' ORDER BY s.creado_en LIMIT 60`,
+        [classId],
+      );
+      return {
+        solicitudes: rows.map((row) => ({
+          id: String(row.id),
+          alias: String(row.alias),
+          avatarCodigo: String(row.avatarCodigo ?? 'BUHO'),
+          edad: row.edad === null ? null : Number(row.edad),
+        })),
+      };
+    });
+  }
+
+  /** La docente acepta (matricula con la misma cuenta y su avance) o rechaza una solicitud. */
+  async decideJoin(actor: Actor, requestId: string, accept: boolean) {
+    this.teacher(actor);
+    return this.tx(async (c) => {
+      const [rows] = await c.query<RowDataPacket[]>(
+        'SELECT * FROM escuela_solicitud_union WHERE id=? FOR UPDATE',
+        [requestId],
+      );
+      const request = rows[0];
+      if (!request) throw new NotFoundException('Solicitud no encontrada.');
+      const room = await this.classroom(c, actor, String(request.aula_id), true);
+      if (request.estado !== 'PENDIENTE') return { estado: String(request.estado) };
+      if (accept) {
+        const [[count]] = await c.query<RowDataPacket[]>(
+          "SELECT COUNT(*) AS n FROM escuela_matricula WHERE aula_id=? AND estado='ACTIVA'",
+          [room.id],
+        );
+        if (Number(count!.n) >= 45)
+          throw new ConflictException('El aula admite hasta 45 estudiantes.');
+        const [other] = await c.query<RowDataPacket[]>(
+          `SELECT a.nombre FROM escuela_matricula m JOIN escuela_aula a ON a.id=m.aula_id
+           WHERE m.estudiante_id=? AND m.estado='ACTIVA' AND m.anio_lectivo=? AND m.aula_id<>?`,
+          [request.estudiante_id, room.anio_lectivo, room.id],
+        );
+        if (other[0])
+          throw new ConflictException(
+            `El estudiante ya está en el aula ${String(other[0].nombre)}.`,
+          );
+        await c.query(
+          `INSERT INTO escuela_matricula(id,aula_id,estudiante_id,anio_lectivo) VALUES (?,?,?,?)
+           ON DUPLICATE KEY UPDATE estado='ACTIVA'`,
+          [randomUUID(), room.id, request.estudiante_id, room.anio_lectivo],
+        );
+      }
+      await c.query(
+        'UPDATE escuela_solicitud_union SET estado=?,resuelto_en=UTC_TIMESTAMP(6),resuelto_por=? WHERE id=?',
+        [accept ? 'ACEPTADA' : 'RECHAZADA', actor.id, requestId],
+      );
+      await this.audit(
+        c,
+        actor,
+        accept ? 'SOLICITUD_UNION_ACEPTADA' : 'SOLICITUD_UNION_RECHAZADA',
+        'escuela_aula',
+        String(room.id),
+      );
+      return { estado: accept ? 'ACEPTADA' : 'RECHAZADA' };
+    });
+  }
+
   async create(actor: Actor, input: CreateClassDto) {
     this.teacher(actor);
     if (!input.nombre.trim()) throw new BadRequestException('Escribe el nombre del aula.');
