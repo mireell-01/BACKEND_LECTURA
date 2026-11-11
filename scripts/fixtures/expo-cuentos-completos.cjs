@@ -1,6 +1,7 @@
 // Versiones completas de los 15 cuentos DEMO de la aventura (tres por mundo).
 // Contenido original de demostración: no equivale a validación pedagógica externa.
-const revision = 'expo-cuentos-completos-20261110-v1';
+// v2: mismas historias y actividades con ilustraciones de cuento mejoradas.
+const revision = 'expo-cuentos-completos-20261110-v2';
 const worldSkills = {
   M1: ['LIT', 'VOC'],
   M2: ['INF'],

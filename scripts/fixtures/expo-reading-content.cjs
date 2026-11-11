@@ -1,6 +1,7 @@
 // Contenido original de demostración. No equivale a validación pedagógica externa.
 // Cada respuesta cerrada se acompaña de su fundamento y de las oraciones del cuento.
-const revision = 'expo-contexto-20261109-v1';
+// v2: mismo texto y preguntas con ilustraciones del mismo estilo que los cuentos de los mundos.
+const revision = 'expo-contexto-20261110-v2';
 const skills = ['LIT', 'INF', 'VOC', 'CRI', 'ARG'];
 const question = (skill, prompt, answer, distractors, evidence, explanation) => ({
   skill,

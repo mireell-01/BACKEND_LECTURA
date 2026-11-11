@@ -8,6 +8,20 @@ const {
   activities,
   validateContent,
 } = require('./fixtures/expo-reading-content.cjs');
+const { copyFileSync, mkdirSync, statSync } = require('node:fs');
+const { join, resolve } = require('node:path');
+
+const assets = resolve(__dirname, '..', 'assets', 'cuentos-originales');
+const storage = resolve(__dirname, '..', 'storage', 'library');
+const illustrations = {
+  'La semilla que quería conocer el bosque': { PORTADA: 'semilla-portada.webp' },
+  'El faro de las luciérnagas': { PORTADA: 'faro-portada.webp' },
+  'El faro de las luciérnagas: la colina iluminada': {
+    PORTADA: 'colina-portada.webp',
+    ILUSTRACION: 'colina-ilustracion.webp',
+  },
+  'El mapa del río brillante': { PORTADA: 'rio-portada.webp' },
+};
 
 async function createVersion(c, old, story) {
   const version = uuid();
@@ -47,21 +61,25 @@ async function createVersion(c, old, story) {
     );
   }
   const [images] = await c.query('SELECT * FROM contenido_recurso WHERE version_id=?', [old.id]);
-  for (const image of images)
+  for (const image of images) {
+    // Ilustraciones con el mismo estilo que los cuentos de los mundos; si no hay una nueva, se conserva la anterior.
+    const replacement = illustrations[old.titulo]?.[image.uso];
+    let { uri, bytes } = image;
+    if (replacement) {
+      const source = join(assets, replacement);
+      bytes = statSync(source).size;
+      assert.ok(bytes > 0 && bytes <= 200000, `Imagen fuera de límite: ${replacement}`);
+      const file = `${uuid()}.webp`;
+      mkdirSync(storage, { recursive: true });
+      copyFileSync(source, join(storage, file));
+      uri = `/biblioteca/imagenes/${file}`;
+    }
     await c.query(
       `INSERT INTO contenido_recurso(id,version_id,tipo,uso,uri,texto_alternativo,bytes,mime)
     VALUES (?,?,?,?,?,?,?,?)`,
-      [
-        uuid(),
-        version,
-        image.tipo,
-        image.uso,
-        image.uri,
-        image.texto_alternativo,
-        image.bytes,
-        image.mime,
-      ],
+      [uuid(), version, image.tipo, image.uso, uri, image.texto_alternativo, bytes, image.mime],
     );
+  }
 
   const bank = [];
   for (const [index, a] of activities(story).entries()) {

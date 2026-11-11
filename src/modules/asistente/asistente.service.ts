@@ -19,6 +19,7 @@ import {
   Modality,
   RETENTION_DAYS,
   SHORTCUT_TEXT,
+  feedbackDraft,
   Shortcut,
   Skill,
   intentOf,
@@ -355,6 +356,42 @@ export class AsistenteService {
         aulaId: classId,
         plataformaHabilitada: await this.enabled(c),
         estudiantes: await this.classStudents(c, classId),
+      };
+    });
+  }
+
+  /** RF-075: borrador para la docente sobre una respuesta abierta de su aula; no se guarda. */
+  async draft(actor: Actor, answerId: string) {
+    if (actor.tipo !== 'ADULTO' || !actor.roles.includes('DOCENTE'))
+      throw new ForbiddenException('Se requiere una cuenta docente.');
+    return this.tx(async (c) => {
+      const [rows] = await c.query<RowDataPacket[]>(
+        `SELECT r.contenido,r.habilidad,v.rango_edad,v.id AS versionId FROM lectura_respuesta r
+         JOIN lectura_sesion_lectura s ON s.id=r.sesion_id
+         JOIN contenido_version_lectura v ON v.id=s.version_lectura_id
+         JOIN escuela_matricula m ON m.estudiante_id=s.estudiante_id AND m.estado='ACTIVA'
+         JOIN escuela_aula a ON a.id=m.aula_id AND a.docente_id=?
+         WHERE r.id=? LIMIT 1`,
+        [actor.id, answerId],
+      );
+      const row = rows[0];
+      if (!row) throw new NotFoundException('Respuesta no encontrada en tus aulas.');
+      const content = json<{ texto?: string; justificacion?: string }>(row.contenido as string);
+      const answer = [content.texto, content.justificacion].filter(Boolean).join(' ');
+      if (!answer.trim())
+        throw new ConflictException('Esta respuesta no tiene texto para comentar.');
+      const [sentences] = await c.query<RowDataPacket[]>(
+        'SELECT texto FROM contenido_oracion WHERE version_id=? ORDER BY orden',
+        [row.versionId],
+      );
+      return {
+        respuestaId: answerId,
+        ...feedbackDraft({
+          answer,
+          range: row.rango_edad as AgeRange,
+          skill: row.habilidad as Skill,
+          text: sentences.map((s) => String(s.texto)),
+        }),
       };
     });
   }
