@@ -1,7 +1,15 @@
 // Versiones completas de los 15 cuentos DEMO de la aventura (tres por mundo).
 // Contenido original de demostración: no equivale a validación pedagógica externa.
 // v2: mismas historias y actividades con ilustraciones de cuento mejoradas.
-const revision = 'expo-cuentos-completos-20261110-v2';
+// v3: edad y dificultad crecen con cada mundo, para que los filtros de la biblioteca tengan cuentos.
+const revision = 'expo-cuentos-completos-20261110-v3';
+const worldLevel = {
+  M1: { range: 'R1', difficulty: 1 },
+  M2: { range: 'R1', difficulty: 2 },
+  M3: { range: 'R2', difficulty: 3 },
+  M4: { range: 'R3', difficulty: 4 },
+  M5: { range: 'R3', difficulty: 5 },
+};
 const worldSkills = {
   M1: ['LIT', 'VOC'],
   M2: ['INF'],
@@ -1163,4 +1171,4 @@ function validateStories() {
   };
 }
 
-module.exports = { revision, worldSkills, stories, activities, validateStories };
+module.exports = { revision, worldSkills, worldLevel, stories, activities, validateStories };

@@ -5,6 +5,7 @@ const { join, resolve } = require('node:path');
 const { connect } = require('./interactive-test-config.cjs');
 const {
   revision,
+  worldLevel,
   stories,
   activities,
   validateStories,
@@ -17,6 +18,7 @@ const license = `Contenido sintético para demostración; versión completa ${re
 // Publica una versión nueva del cuento: la anterior se archiva y conserva sesiones y respuestas.
 async function createVersion(c, old, story) {
   const version = uuid();
+  const level = worldLevel[story.world];
   const [[number]] = await c.query(
     'SELECT MAX(numero)+1 AS n FROM contenido_version_lectura WHERE lectura_id=?',
     [old.lectura_id],
@@ -31,8 +33,8 @@ async function createVersion(c, old, story) {
       old.autor_id,
       old.titulo,
       old.autor_credito,
-      old.rango_edad,
-      old.dificultad,
+      level.range,
+      level.difficulty,
       old.tematica,
       old.tipo_texto,
       license,
@@ -86,7 +88,7 @@ async function createVersion(c, old, story) {
     await c.query(
       `INSERT INTO contenido_item(id,actividad_id,version_id,habilidad,modalidad,dificultad,enunciado,explicacion_modelada,orden)
       VALUES (?,?,?,?,?,?,?,?,1)`,
-      [item, activity, version, a.skill, modality, old.dificultad, a.question, a.explanation],
+      [item, activity, version, a.skill, modality, level.difficulty, a.question, a.explanation],
     );
     const optionIds = [];
     for (const [n, text] of a.options.entries()) {
@@ -146,10 +148,16 @@ async function verify(c) {
   let items = 0;
   for (const story of stories) {
     const [versions] = await c.query(
-      "SELECT id FROM contenido_version_lectura WHERE titulo=? AND estado='PUBLICADO' AND licencia LIKE ?",
+      "SELECT id,rango_edad,dificultad FROM contenido_version_lectura WHERE titulo=? AND estado='PUBLICADO' AND licencia LIKE ?",
       [story.title, `%${revision}%`],
     );
     assert.equal(versions.length, 1, 'Falta la versión completa: ' + story.title);
+    assert.equal(versions[0].rango_edad, worldLevel[story.world].range, 'Edad: ' + story.title);
+    assert.equal(
+      Number(versions[0].dificultad),
+      worldLevel[story.world].difficulty,
+      'Dificultad: ' + story.title,
+    );
     const [sentences] = await c.query(
       'SELECT parrafo,texto FROM contenido_oracion WHERE version_id=? ORDER BY orden',
       [versions[0].id],

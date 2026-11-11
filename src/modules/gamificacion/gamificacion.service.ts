@@ -126,6 +126,7 @@ export class GamificacionService {
   }
 
   // Las fixtures de integración se etiquetan como técnicas o como no aptas para estudiantes.
+  // Se prefiere la edad del estudiante; si no hay preguntas de su edad, se usa otra para no dejarlo sin reto.
   private async dailyChallengeCandidate(
     c: PoolConnection,
     range: string,
@@ -136,13 +137,13 @@ export class GamificacionService {
       `SELECT i.id,i.habilidad FROM contenido_item i
        JOIN contenido_actividad a ON a.id=i.actividad_id AND a.version_id=i.version_id
        JOIN contenido_version_lectura v ON v.id=i.version_id
-       WHERE v.estado='PUBLICADO' AND v.rango_edad=? AND i.modalidad='SELECCION'
+       WHERE v.estado='PUBLICADO' AND i.modalidad='SELECCION'
        AND a.tipo<>'DEFIENDE_RESPUESTA'
        AND EXISTS(SELECT 1 FROM contenido_clave_item k WHERE k.item_id=i.id)
        AND (SELECT COUNT(*) FROM contenido_opcion_item o WHERE o.item_id=i.id)>=2
        AND EXISTS(SELECT 1 FROM contenido_oracion o WHERE o.version_id=v.id)
        AND ${STUDENT_ITEM_SQL}
-       ORDER BY EXISTS(SELECT 1 FROM gamificacion_reto_diario old
+       ORDER BY (v.rango_edad=?) DESC,EXISTS(SELECT 1 FROM gamificacion_reto_diario old
          WHERE old.estudiante_id=? AND old.item_id=i.id),
          (i.habilidad=?) DESC,RAND() LIMIT 1`,
       [range, studentId, preferredSkill],
@@ -257,8 +258,8 @@ export class GamificacionService {
          (SELECT clave FROM contenido_clave_item k WHERE k.item_id=i.id) AS clave
          FROM contenido_item i JOIN contenido_actividad a ON a.id=i.actividad_id AND a.version_id=i.version_id
          JOIN contenido_version_lectura v ON v.id=i.version_id
-         WHERE i.id=? AND v.estado='PUBLICADO'`,
-        [challenge.item_id],
+         WHERE i.id=? AND (v.estado='PUBLICADO' OR ?<>'PENDIENTE')`,
+        [challenge.item_id, String(challenge.estado)],
       );
       if (!items[0])
         throw new ServiceUnavailableException('La actividad del reto ya no está disponible.');

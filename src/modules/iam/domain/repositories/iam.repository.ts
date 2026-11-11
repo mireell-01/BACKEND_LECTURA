@@ -12,6 +12,7 @@ export abstract class IamRepository {
   abstract adult(idOrEmail: string, lock?: boolean): Promise<Adult | null>;
   abstract createAdult(adult: Adult): Promise<void>;
   abstract activateAdult(id: string, now: Date): Promise<void>;
+  abstract markEmailVerified(id: string, now: Date): Promise<void>;
   abstract changePassword(id: string, hash: string): Promise<void>;
   abstract saveAction(token: ActionToken): Promise<void>;
   abstract action(hash: string): Promise<ActionToken | null>;
