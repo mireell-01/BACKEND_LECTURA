@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LectoAventura · Administración escolar</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 24px;
+        color: #251052;
+        background: #f2efff;
+        font:
+          16px system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 760px;
+        margin: auto;
+        padding: 24px;
+        background: white;
+        border-radius: 24px;
+        box-shadow: 0 8px 35px #38207020;
+      }
+      h1 {
+        color: #6428f5;
+      }
+      label {
+        display: block;
+        margin: 14px 0 5px;
+        font-weight: 700;
+      }
+      input,
+      select {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 12px;
+        border: 1px solid #cfc3f3;
+        border-radius: 12px;
+        font: inherit;
+      }
+      button {
+        margin: 10px 6px 0 0;
+        padding: 13px 18px;
+        color: white;
+        background: #6428f5;
+        border: 0;
+        border-radius: 24px;
+        font-weight: 700;
+      }
+      button:disabled {
+        opacity: 0.55;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      .status,
+      .institution {
+        margin-top: 14px;
+        padding: 12px;
+        white-space: pre-wrap;
+        background: #f6f3ff;
+        border-radius: 12px;
+      }
+      @media (max-width: 600px) {
+        body {
+          padding: 12px;
+        }
+        .row {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Administración escolar</h1>
+      <p>
+        Ingresa con una cuenta de administración de plataforma y su código MFA. La sesión queda solo
+        en esta página abierta. Crea la institución y vincula docentes activos con correo
+        verificado; el docente otorgará su consentimiento institucional desde su propia cuenta.
+      </p>
+      <div class="row">
+        <div>
+          <label for="adminEmail">Correo de administración</label>
+          <input id="adminEmail" type="email" autocomplete="username" required />
+        </div>
+        <div>
+          <label for="adminPassword">Contraseña</label>
+          <input id="adminPassword" type="password" autocomplete="current-password" required />
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="mfaCode">Código MFA de 6 dígitos</label>
+          <input
+            id="mfaCode"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            maxlength="6"
+            pattern="[0-9]{6}"
+            required
+          />
+        </div>
+        <div>
+          <label>&nbsp;</label>
+          <button id="login" type="button">Ingresar con MFA</button>
+          <button id="logout" type="button" disabled>Cerrar sesión</button>
+          <button id="refresh" type="button">Actualizar panel</button>
+        </div>
+      </div>
+      <div id="message" class="status" role="status" aria-live="polite"></div>
+      <section id="adminWorkspace" hidden>
+        <hr />
+        <h2>Nueva institución</h2>
+        <div class="row">
+          <div>
+            <label for="name">Nombre</label>
+            <input id="name" maxlength="160" />
+          </div>
+          <div>
+            <label for="code">Código modular (opcional)</label>
+            <input id="code" maxlength="20" autocomplete="off" />
+          </div>
+        </div>
+        <button id="create" type="button">Crear institución</button>
+        <hr />
+        <h2>Vincular docente</h2>
+        <div class="row">
+          <div>
+            <label for="institution">Institución activa</label>
+            <select id="institution"></select>
+          </div>
+          <div>
+            <label for="teacher">Docente activo verificado</label>
+            <select id="teacher"></select>
+          </div>
+        </div>
+        <button id="link" type="button">Vincular docente</button>
+        <h2>Instituciones registradas</h2>
+        <div id="list"></div>
+      </section>
+    </main>
+    <script>
+      const api = location.origin + '/api/v1';
+      const el = (id) => document.getElementById(id);
+      let adminToken = '';
+      async function request(path, options = {}) {
+        if (!adminToken) throw Error('Inicia sesión con una cuenta administrativa y MFA.');
+        const response = await fetch(api + path, {
+          ...options,
+          headers: {
+            Authorization: 'Bearer ' + adminToken,
+            ...(options.headers || {}),
+          },
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok)
+          throw Error(data.detail || data.message || 'No se pudo completar la solicitud.');
+        return data;
+      }
+      function addOption(select, label, value) {
+        select.add(new Option(label, value));
+      }
+      el('login').onclick = async () => {
+        el('login').disabled = true;
+        try {
+          const response = await fetch(api + '/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: el('adminEmail').value.trim(),
+              password: el('adminPassword').value,
+              codigoMfa: el('mfaCode').value.trim(),
+            }),
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || !data.accessToken)
+            throw Error(data.detail || data.message || 'No se pudo iniciar sesión con MFA.');
+          adminToken = data.accessToken;
+          el('adminPassword').value = '';
+          el('mfaCode').value = '';
+          el('logout').disabled = false;
+          el('adminWorkspace').hidden = false;
+          await refresh();
+        } catch (error) {
+          adminToken = '';
+          el('adminWorkspace').hidden = true;
+          el('logout').disabled = true;
+          el('message').textContent = error.message;
+        } finally {
+          el('login').disabled = false;
+        }
+      };
+      el('logout').onclick = async () => {
+        try {
+          if (adminToken)
+            await fetch(api + '/auth/logout', {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + adminToken },
+            });
+        } finally {
+          adminToken = '';
+          el('logout').disabled = true;
+          el('adminWorkspace').hidden = true;
+          el('list').replaceChildren();
+          el('institution').replaceChildren();
+          el('teacher').replaceChildren();
+          el('message').textContent = 'Sesión cerrada.';
+        }
+      };
+      async function refresh() {
+        el('message').textContent = 'Consultando permisos y registros…';
+        const [institutionData, teacherData] = await Promise.all([
+          request('/administracion/escuela/instituciones'),
+          request('/administracion/escuela/docentes-disponibles'),
+        ]);
+        const institutionSelect = el('institution');
+        institutionSelect.replaceChildren();
+        for (const institution of institutionData.instituciones || []) {
+          if (institution.estado === 'ACTIVA')
+            addOption(institutionSelect, institution.nombre, institution.id);
+        }
+        const teacherSelect = el('teacher');
+        teacherSelect.replaceChildren();
+        for (const teacher of teacherData.docentes || [])
+          addOption(teacherSelect, teacher.nombre + ' · ' + teacher.email, teacher.id);
+        const list = el('list');
+        list.replaceChildren();
+        for (const institution of institutionData.instituciones || []) {
+          const card = document.createElement('div');
+          card.className = 'institution';
+          card.textContent =
+            institution.nombre +
+            ' · ' +
+            institution.estado +
+            ' · docentes vinculados: ' +
+            institution.docentes +
+            (institution.codigoModular ? ' · código: ' + institution.codigoModular : '');
+          list.append(card);
+        }
+        el('message').textContent =
+          'Instituciones: ' +
+          (institutionData.instituciones || []).length +
+          ' · docentes disponibles: ' +
+          (teacherData.docentes || []).length;
+      }
+      el('refresh').onclick = async () => {
+        el('refresh').disabled = true;
+        try {
+          await refresh();
+        } catch (error) {
+          el('message').textContent = error.message;
+        } finally {
+          el('refresh').disabled = false;
+        }
+      };
+      el('create').onclick = async () => {
+        el('create').disabled = true;
+        try {
+          await request('/administracion/escuela/instituciones', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              nombre: el('name').value,
+              codigoModular: el('code').value || null,
+            }),
+          });
+          el('name').value = '';
+          el('code').value = '';
+          await refresh();
+        } catch (error) {
+          el('message').textContent = error.message;
+        } finally {
+          el('create').disabled = false;
+        }
+      };
+      el('link').onclick = async () => {
+        el('link').disabled = true;
+        try {
+          if (!el('institution').value) throw Error('Crea o selecciona una institución activa.');
+          if (!el('teacher').value) throw Error('No hay docentes activos verificados disponibles.');
+          await request(
+            '/administracion/escuela/instituciones/' +
+              el('institution').value +
+              '/docentes/' +
+              el('teacher').value,
+            { method: 'POST' },
+          );
+          await refresh();
+        } catch (error) {
+          el('message').textContent = error.message;
+        } finally {
+          el('link').disabled = false;
+        }
+      };
+    </script>
+  </body>
+</html>

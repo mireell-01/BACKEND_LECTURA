@@ -5,11 +5,16 @@ const { randomUUID, randomBytes, createHash } = require('node:crypto');
 const jwt = require('jsonwebtoken');
 const mysql = require('mysql2/promise');
 require('dotenv').config({ quiet: true });
-const dbName = 'bd_lectura_mod2_test_20261022';
-const base = (process.env.LIBRARY_API_BASE_URL || 'http://127.0.0.1:3017/api/v1').replace(
-  /\/$/,
-  '',
-);
+const testTargets = new Map([
+  ['bd_lectura_mod2_test_20261022', '3017'],
+  ['bd_lectura_mod3_test_20261024', '3018'],
+]);
+const dbName = process.env.LIBRARY_TEST_DB_NAME || 'bd_lectura_mod2_test_20261022';
+const expectedPort = testTargets.get(dbName);
+if (!expectedPort) throw new Error('La prueba solo admite las bases aisladas de módulos 2 y 3.');
+const base = (
+  process.env.LIBRARY_API_BASE_URL || `http://127.0.0.1:${expectedPort}/api/v1`
+).replace(/\/$/, '');
 if ((process.env.DB_NAME || 'bd_lectura') === dbName)
   throw new Error('DB_NAME de la aplicación no puede apuntar a la base de prueba.');
 async function main() {
@@ -17,8 +22,13 @@ async function main() {
     process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 64,
     'Falta la clave JWT de desarrollo.',
   );
-  let u = new URL(base);
-  assert.equal(u.port, '3017', 'La prueba editorial se limita al backend aislado del puerto 3017.');
+  const u = new URL(base);
+  assert.equal(u.hostname, '127.0.0.1');
+  assert.equal(
+    u.port,
+    expectedPort,
+    `La prueba editorial se limita al backend aislado del puerto ${expectedPort}.`,
+  );
   const c = await mysql.createConnection({
     host: process.env.DB_HOST || '127.0.0.1',
     port: Number(process.env.DB_PORT || 3306),
@@ -28,6 +38,7 @@ async function main() {
     timezone: 'Z',
   });
   let version;
+  const temporaryMissionIds = [];
   try {
     const before = await (await fetch(base + '/biblioteca')).json();
     const initialCount = before.cuentos.length;
@@ -98,6 +109,147 @@ async function main() {
     assert.equal(missionsResponse.status, 200);
     const mission = (await missionsResponse.json()).misiones[0];
     assert.ok(mission);
+    const missionCatalogResponse = await fetch(base + '/biblioteca/admin/catalogo-misiones', {
+      headers: { Authorization: `Bearer ${token(author)}` },
+    });
+    assert.equal(missionCatalogResponse.status, 200);
+    const missionCatalog = await missionCatalogResponse.json();
+    assert.equal(missionCatalog.mundos.length, 5);
+    const [worldSkills] = await c.execute(
+      'SELECT mundo_id AS mundoId, habilidad FROM aventura_mundo_habilidad ORDER BY mundo_id,habilidad',
+    );
+    const compatible = worldSkills
+      .map((worldSkill) => ({
+        worldSkill,
+        reading: missionCatalog.lecturas.find((item) =>
+          String(item.habilidades || '')
+            .split(',')
+            .map((skill) => skill.trim())
+            .includes(worldSkill.habilidad),
+        ),
+      }))
+      .find((item) => item.reading);
+    if (!compatible) {
+      assert.equal(
+        dbName,
+        'bd_lectura_mod2_test_20261022',
+        'La base mod3 de pruebas debe tener cuentos publicados con actividades.',
+      );
+      console.log(
+        'SKIP administración de misiones: mod2_test no tiene cuentos publicados con actividades; este caso se ejecuta en mod3_test',
+      );
+    } else {
+      const createMissionResponse = await post('/biblioteca/admin/misiones', author, {
+        mundoId: compatible.worldSkill.mundoId,
+        titulo: 'Misión temporal de integración con lectura',
+        lecturaIds: [compatible.reading.lecturaId],
+      });
+      assert.equal(createMissionResponse.status, 201, await createMissionResponse.clone().text());
+      const createdMission = await createMissionResponse.json();
+      temporaryMissionIds.push(createdMission.id);
+      assert.equal(createdMission.mundoId, compatible.worldSkill.mundoId);
+      const emptyMissionResponse = await post('/biblioteca/admin/misiones', author, {
+        mundoId: compatible.worldSkill.mundoId,
+        titulo: 'Misión temporal de asociación',
+      });
+      assert.equal(emptyMissionResponse.status, 201, await emptyMissionResponse.clone().text());
+      const emptyMission = await emptyMissionResponse.json();
+      temporaryMissionIds.push(emptyMission.id);
+      const unavailableLink = await post(
+        `/biblioteca/admin/misiones/${emptyMission.id}/lecturas`,
+        author,
+        { lecturaId: randomUUID() },
+      );
+      assert.equal(unavailableLink.status, 400, await unavailableLink.clone().text());
+      const linked = await post(`/biblioteca/admin/misiones/${emptyMission.id}/lecturas`, author, {
+        lecturaId: compatible.reading.lecturaId,
+      });
+      assert.equal(linked.status, 201, await linked.clone().text());
+      assert.equal((await linked.json()).agregado, true);
+      const duplicateLink = await post(
+        `/biblioteca/admin/misiones/${emptyMission.id}/lecturas`,
+        author,
+        { lecturaId: compatible.reading.lecturaId },
+      );
+      assert.equal(duplicateLink.status, 201, await duplicateLink.clone().text());
+      assert.equal((await duplicateLink.json()).agregado, false);
+      const beforeInvalidCreateResponse = await fetch(
+        base + '/biblioteca/admin/catalogo-misiones',
+        { headers: { Authorization: `Bearer ${token(author)}` } },
+      );
+      const beforeInvalidCreate = await beforeInvalidCreateResponse.json();
+      const missionCountBeforeInvalid = Number(
+        beforeInvalidCreate.mundos.find((item) => item.id === compatible.worldSkill.mundoId)
+          .totalMisiones,
+      );
+      const invalidCreate = await post('/biblioteca/admin/misiones', author, {
+        mundoId: compatible.worldSkill.mundoId,
+        titulo: 'Misión temporal sin cuento publicado',
+        lecturaIds: [randomUUID()],
+      });
+      assert.equal(invalidCreate.status, 400, await invalidCreate.clone().text());
+      const afterInvalidCreateResponse = await fetch(base + '/biblioteca/admin/catalogo-misiones', {
+        headers: { Authorization: `Bearer ${token(author)}` },
+      });
+      const afterInvalidCreate = await afterInvalidCreateResponse.json();
+      assert.equal(
+        Number(
+          afterInvalidCreate.mundos.find((item) => item.id === compatible.worldSkill.mundoId)
+            .totalMisiones,
+        ),
+        missionCountBeforeInvalid,
+        'La transacción debe revertir una misión con cuento no publicado.',
+      );
+      const compatibleSkills = new Set(
+        String(compatible.reading.habilidades || '')
+          .split(',')
+          .map((skill) => skill.trim()),
+      );
+      const incompatibleWorld = missionCatalog.mundos.find((world) => {
+        const focus = worldSkills
+          .filter((worldSkill) => worldSkill.mundoId === world.id)
+          .map((worldSkill) => worldSkill.habilidad);
+        return focus.length > 0 && !focus.some((skill) => compatibleSkills.has(skill));
+      });
+      if (incompatibleWorld) {
+        const currentCatalogResponse = await fetch(base + '/biblioteca/admin/catalogo-misiones', {
+          headers: { Authorization: `Bearer ${token(author)}` },
+        });
+        const currentCatalog = await currentCatalogResponse.json();
+        const beforeInvalidCreate = Number(
+          currentCatalog.mundos.find((item) => item.id === incompatibleWorld.id).totalMisiones,
+        );
+        const invalidMissionResponse = await post('/biblioteca/admin/misiones', author, {
+          mundoId: incompatibleWorld.id,
+          titulo: 'Misión temporal incompatible',
+          lecturaIds: [compatible.reading.lecturaId],
+        });
+        assert.equal(
+          invalidMissionResponse.status,
+          400,
+          await invalidMissionResponse.clone().text(),
+        );
+        const afterInvalidCatalogResponse = await fetch(
+          base + '/biblioteca/admin/catalogo-misiones',
+          {
+            headers: { Authorization: `Bearer ${token(author)}` },
+          },
+        );
+        const afterInvalidCatalog = await afterInvalidCatalogResponse.json();
+        assert.equal(
+          Number(
+            afterInvalidCatalog.mundos.find((item) => item.id === incompatibleWorld.id)
+              .totalMisiones,
+          ),
+          beforeInvalidCreate,
+          'La transacción debe revertir una misión con cuento incompatible.',
+        );
+        console.log('PASS misión rechaza cuento sin habilidad del mundo y revierte la transacción');
+      }
+      console.log(
+        'PASS catálogo y administración de misiones con cuento compatible e idempotencia',
+      );
+    }
     const draft = await post('/biblioteca/admin/borradores', author, {
       titulo: 'Prueba editorial temporal de integración',
       autor: 'Equipo de pruebas',
@@ -140,6 +292,21 @@ async function main() {
       'PASS contenido de integración archivado en la base aislada y catálogo de prueba vuelve a su cantidad inicial',
     );
   } finally {
+    if (version) {
+      const [[temporaryReading]] = await c.execute(
+        'SELECT lectura_id FROM contenido_version_lectura WHERE id=?',
+        [version],
+      );
+      if (temporaryReading?.lectura_id) {
+        await c.execute('DELETE FROM aventura_mision_lectura WHERE lectura_id=?', [
+          temporaryReading.lectura_id,
+        ]);
+      }
+    }
+    for (const missionId of temporaryMissionIds) {
+      await c.execute('DELETE FROM aventura_mision_lectura WHERE mision_id=?', [missionId]);
+      await c.execute('DELETE FROM aventura_mision WHERE id=?', [missionId]);
+    }
     await c.end();
   }
 }

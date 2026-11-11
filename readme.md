@@ -1,6 +1,6 @@
 # Backend de LectoAventura
 
-Backend con Node.js, TypeScript y NestJS, organizado como monolito modular con Clean Architecture. El primer módulo, Identidad y Acceso (`iam`), ya implementa cuentas adultas, autenticación, sesiones, consentimiento, perfiles infantiles y MFA sobre MariaDB. Los demás módulos conservan su estructura inicial; Escuela aporta consultas de identidad de solo lectura.
+Backend con Node.js, TypeScript y NestJS, organizado como monolito modular con Clean Architecture. El primer módulo, Identidad y Acceso (`iam`), ya implementa cuentas adultas, autenticación, sesiones, consentimiento, perfiles infantiles y MFA sobre MariaDB. También están integrados Biblioteca, Lectura, Diagnóstico, Perfil/Progreso, Escuela/Familia y Aventura/Gamificación. Consulta [la entrega del 10/11/2026](docs/ENTREGA_20261110.md) para ver los recorridos, las pruebas aprobadas y la aceptación pendiente en el celular.
 
 ## Inicio local
 

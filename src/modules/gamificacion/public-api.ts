@@ -1,2 +1,2 @@
-// Declarar aquí los contratos públicos cuando se implementen los casos de uso.
-export {};
+export { GamificacionModule } from './gamificacion.module';
+export { GamificacionService } from './gamificacion.service';

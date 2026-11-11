@@ -1,3 +1,4 @@
+import { STUDENT_ITEM_SQL } from '../contenido/student-item-sql';
 import {
   BadRequestException,
   ConflictException,
@@ -18,6 +19,9 @@ import {
   score,
 } from './domain/reading-rules';
 import { ReadingAnswerDto, StartReadingDto } from './interface/http/reading.dto';
+import { MysqlProgress, Skill } from '../progreso/public-api';
+import { AventuraService } from '../aventura/public-api';
+import { GamificacionService } from '../gamificacion/public-api';
 
 function json<T>(value: string | T): T {
   return typeof value === 'string' ? (JSON.parse(value) as T) : value;
@@ -28,7 +32,12 @@ function correct(value: unknown): boolean | null {
 
 @Injectable()
 export class ReadingService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly progress: MysqlProgress,
+    private readonly aventura: AventuraService,
+    private readonly gamificacion: GamificacionService,
+  ) {}
   private student(actor: Actor) {
     if (actor.tipo !== 'ESTUDIANTE')
       throw new ForbiddenException('Se requiere una sesión de estudiante.');
@@ -73,7 +82,7 @@ export class ReadingService {
     const [items] = await c.query<RowDataPacket[]>(
       `SELECT i.*,a.momento,a.tipo,a.instrucciones,a.oracion_anclaje_id,o.orden AS anclajeOrden
       FROM contenido_item i JOIN contenido_actividad a ON a.id=i.actividad_id
-      LEFT JOIN contenido_oracion o ON o.id=a.oracion_anclaje_id WHERE i.version_id=?
+      LEFT JOIN contenido_oracion o ON o.id=a.oracion_anclaje_id WHERE i.version_id=? AND ${STUDENT_ITEM_SQL}
       ORDER BY FIELD(a.momento,'ANTES','DURANTE','DESPUES'),COALESCE(o.orden,0),a.orden,i.orden`,
       [versionId],
     );
@@ -112,28 +121,46 @@ export class ReadingService {
         [actor.id],
       );
       if (!profiles.length) throw new ForbiddenException();
+      const [versions] = await c.query<RowDataPacket[]>(
+        `SELECT published.id,published.lectura_id FROM contenido_version_lectura requested
+         JOIN contenido_version_lectura published ON published.lectura_id=requested.lectura_id AND published.estado='PUBLICADO'
+         WHERE requested.id=? AND (requested.estado='PUBLICADO' OR ?=TRUE)`,
+        [input.versionId, input.repetir === true],
+      );
+      const versionId = String(versions[0]?.id ?? input.versionId);
       const [same] = await c.query<RowDataPacket[]>(
         'SELECT * FROM lectura_sesion_lectura WHERE idempotency_key=?',
         [input.idempotencyKey],
       );
       if (same[0]) {
-        if (same[0].estudiante_id !== actor.id || same[0].version_lectura_id !== input.versionId)
+        if (same[0].estudiante_id !== actor.id || same[0].version_lectura_id !== versionId)
           throw new ConflictException('Identificador de solicitud ya utilizado.');
         return this.snapshot(c, await this.owned(c, actor, same[0].id as string));
       }
-      const [versions] = await c.query<RowDataPacket[]>(
-        "SELECT id FROM contenido_version_lectura WHERE id=? AND estado='PUBLICADO'",
-        [input.versionId],
+      const [access] = await c.query<RowDataPacket[]>(
+        `SELECT
+         EXISTS(SELECT 1 FROM diagnostico_diagnostico WHERE estudiante_id=? AND tipo='INICIAL' AND estado='FINALIZADO') AS diagnosticDone,
+         (EXISTS(SELECT 1 FROM progreso_maestria_habilidad WHERE estudiante_id=? AND items_contados>0)
+          OR EXISTS(SELECT 1 FROM lectura_sesion_lectura WHERE estudiante_id=?)
+          OR EXISTS(SELECT 1 FROM aventura_progreso_mundo WHERE estudiante_id=?)) AS legacyProgress`,
+        [actor.id, actor.id, actor.id, actor.id],
       );
+      if (Number(access[0]!.diagnosticDone) !== 1 && Number(access[0]!.legacyProgress) !== 1)
+        throw new ConflictException('Completa el reto inicial antes de abrir tu primer cuento.');
       if (!versions.length) throw new NotFoundException('Cuento no publicado.');
       const [existing] = await c.query<RowDataPacket[]>(
-        'SELECT id FROM lectura_sesion_lectura WHERE estudiante_id=? AND version_lectura_id=? ORDER BY iniciada_en DESC LIMIT 1',
-        [actor.id, input.versionId],
+        `SELECT s.id FROM lectura_sesion_lectura s
+         JOIN contenido_version_lectura v ON v.id=s.version_lectura_id
+         WHERE s.estudiante_id=? AND v.lectura_id=?
+         ORDER BY (s.version_lectura_id=? AND s.estado IN ('INICIADA','EN_CURSO')) DESC,
+           (s.estado='FINALIZADA') DESC,s.iniciada_en DESC,s.id LIMIT 1`,
+        [actor.id, versions[0]!.lectura_id, versionId],
       );
       if (existing[0]) {
         const s = await this.owned(c, actor, existing[0].id as string);
         if (
-          ['INICIADA', 'EN_CURSO'].includes(s.estado as string) ||
+          (s.version_lectura_id === versionId &&
+            ['INICIADA', 'EN_CURSO'].includes(s.estado as string)) ||
           (!input.repetir && s.estado === 'FINALIZADA')
         )
           return this.snapshot(c, s);
@@ -141,7 +168,7 @@ export class ReadingService {
       const id = randomUUID();
       await c.query(
         'INSERT INTO lectura_sesion_lectura(id,estudiante_id,version_lectura_id,idempotency_key,es_repeticion) VALUES (?,?,?,?,?)',
-        [id, actor.id, input.versionId, input.idempotencyKey, existing.length > 0],
+        [id, actor.id, versionId, input.idempotencyKey, existing.length > 0],
       );
       const s = await this.owned(c, actor, id);
       await this.touch(c, s);
@@ -231,7 +258,9 @@ export class ReadingService {
   }
   /** RF-040..046: transacción, control de orden, corrección privada e idempotencia. */
   async answer(actor: Actor, id: string, input: ReadingAnswerDto) {
+    this.student(actor);
     return this.tx(async (c) => {
+      await this.progress.synchronize(c, actor.id);
       const s = await this.owned(c, actor, id);
       const items = await this.items(c, s.version_lectura_id as string),
         item = items.find((i) => i.id === input.itemId);
@@ -358,6 +387,30 @@ export class ReadingService {
             evaluated.content.justificacionOpcionId ?? null,
           ],
         );
+      const itemScore = score(evaluated.correct, oldHints);
+      if (itemScore !== null && responseClosed(evaluated.correct, n)) {
+        const [before] = await c.query<RowDataPacket[]>(
+          `SELECT nivel_cneb FROM progreso_maestria_habilidad WHERE estudiante_id=? AND habilidad=?`,
+          [actor.id, item.habilidad],
+        );
+        await this.progress.record(
+          c,
+          actor.id,
+          answerId,
+          item.habilidad as Skill,
+          itemScore,
+          Number(item.dificultad),
+        );
+        await this.gamificacion.answer(c, actor.id, answerId, evaluated.correct, hints);
+        const [after] = await c.query<RowDataPacket[]>(
+          `SELECT nivel_cneb FROM progreso_maestria_habilidad WHERE estudiante_id=? AND habilidad=?`,
+          [actor.id, item.habilidad],
+        );
+        const oldLevel = before[0]?.nivel_cneb == null ? null : String(before[0].nivel_cneb);
+        const newLevel = after[0]?.nivel_cneb == null ? null : String(after[0].nivel_cneb);
+        if (newLevel && newLevel !== oldLevel)
+          await this.gamificacion.skillLevelUp(c, actor.id, answerId);
+      }
       await this.touch(c, s);
       return {
         sesion: await this.snapshot(c, s),
@@ -402,6 +455,16 @@ export class ReadingService {
         "UPDATE lectura_sesion_lectura SET reflexion=?,estado='FINALIZADA',finalizada_en=UTC_TIMESTAMP(6),ultima_actividad_en=UTC_TIMESTAMP(6),item_actual_id=NULL WHERE id=?",
         [reflection, id],
       );
+      await c.query(
+        `UPDATE escuela_asignacion_destinatario d
+         JOIN escuela_asignacion a ON a.id=d.asignacion_id
+         SET d.estado='COMPLETADA',d.completada_en=UTC_TIMESTAMP(6)
+         WHERE d.estudiante_id=? AND d.estado<>'COMPLETADA' AND a.version_lectura_id=?
+         AND a.estado='ACTIVA' AND a.fecha_limite>=UTC_TIMESTAMP(6)`,
+        [s.estudiante_id, s.version_lectura_id],
+      );
+      await this.gamificacion.readingCompleted(c, actor.id, id);
+      await this.aventura.synchronize(c, actor.id);
       s.reflexion = reflection;
       s.estado = 'FINALIZADA';
       return this.snapshot(c, s);
@@ -412,8 +475,11 @@ export class ReadingService {
       'SELECT titulo,rango_edad FROM contenido_version_lectura WHERE id=?',
       [s.version_lectura_id],
     );
-    const items = await this.items(c, s.version_lectura_id as string),
-      responses = await this.responses(c, s.id as string);
+    const items = await this.items(c, s.version_lectura_id as string);
+    const visibleIds = new Set(items.map((item) => item.id));
+    const responses = (await this.responses(c, s.id as string)).filter((response) =>
+      visibleIds.has(response.item_id),
+    );
     const next = this.pending(items, responses);
     const [sentences] = await c.query<RowDataPacket[]>(
       'SELECT id,orden,parrafo,texto FROM contenido_oracion WHERE version_id=? ORDER BY orden',

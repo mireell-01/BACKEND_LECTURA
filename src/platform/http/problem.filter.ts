@@ -32,7 +32,12 @@ export class ProblemFilter implements ExceptionFilter {
       detail = 'El registro ya existe';
       code = 'REGISTRO_EXISTENTE';
     } else {
-      Logger.error('Fallo interno durante la solicitud HTTP', 'ProblemFilter');
+      Logger.error(
+        process.env.NODE_ENV === 'test' && error instanceof Error
+          ? error.stack || error.message
+          : 'Fallo interno durante la solicitud HTTP',
+        'ProblemFilter',
+      );
     }
     response
       .status(status)

@@ -3,7 +3,7 @@ import { StudentAccountUseCases } from './application/use-cases/student-account.
 import { ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { DatabaseModule } from '../../platform/database/database.module';
-import { EscuelaModule } from '../escuela/escuela.module';
+import { EscuelaIdentityModule } from '../escuela/identity.module';
 import { Environment } from '../../config/environment';
 import {
   IamUnitOfWork,
@@ -27,7 +27,7 @@ import { PersonalDataController } from './interface/http/controllers/personal-da
 @Module({
   imports: [
     DatabaseModule,
-    EscuelaModule,
+    EscuelaIdentityModule,
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService<Environment, true>) => ({
@@ -85,6 +85,6 @@ import { PersonalDataController } from './interface/http/controllers/personal-da
     },
     IamAuthGuard,
   ],
-  exports: [IamAuthGuard, SessionUseCases],
+  exports: [IamAuthGuard, SessionUseCases, IdentitySecurity],
 })
 export class IamModule {}

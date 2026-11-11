@@ -1,5 +1,7 @@
 # Alcance vigente de LectoAventura
 
+> Estado de entrega actualizado: [informe del 10/11/2026](../ENTREGA_20261110.md). Los cortes de estado fechados más abajo son históricos; las decisiones de alcance se conservan. Los siete módulos están implementados y verificados automáticamente, con aceptación del APK actual en el celular pendiente.
+
 Fecha: 26 de octubre de 2026. Decisiones confirmadas por el responsable del proyecto. Este documento es la referencia vigente para el desarrollo modular; `REQUERIMIENTOS .docx` se conserva intacto como referencia histórica y funcional. Una propuesta o una prueba pendiente no se considera una decisión aprobada ni una funcionalidad terminada.
 
 ## Decisiones aprobadas y diferencias con el original
