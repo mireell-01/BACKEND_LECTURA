@@ -95,6 +95,15 @@ export class SchoolService {
     );
     return { aulas };
   }
+  // Archiva un aula propia (por ejemplo, creada por error): queda de solo lectura y se audita.
+  async archive(actor: Actor, id: string) {
+    return this.tx(async (c) => {
+      const room = await this.classroom(c, actor, id, true);
+      await c.query("UPDATE escuela_aula SET estado='ARCHIVADA' WHERE id=?", [room.id]);
+      await this.audit(c, actor, 'ARCHIVAR_AULA', 'escuela_aula', String(room.id));
+      return { id: String(room.id), estado: 'ARCHIVADA' };
+    });
+  }
   async create(actor: Actor, input: CreateClassDto) {
     this.teacher(actor);
     if (!input.nombre.trim()) throw new BadRequestException('Escribe el nombre del aula.');

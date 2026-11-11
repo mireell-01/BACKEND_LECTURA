@@ -22,6 +22,12 @@ export class SchoolController {
   @Post('aulas') create(@CurrentActor() a: Actor, @Body() b: CreateClassDto) {
     return this.service.create(a, b);
   }
+  @Post('aulas/:id/archivo') archive(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.archive(a, id);
+  }
   @Get('aulas/:id') detail(@CurrentActor() a: Actor, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.detail(a, id);
   }
