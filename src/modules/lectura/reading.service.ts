@@ -1,4 +1,5 @@
 import { STUDENT_ITEM_SQL } from '../contenido/student-item-sql';
+import { chooseAdaptiveItems, MAX_ITEMS_PER_SESSION } from './domain/adaptive-items';
 import {
   BadRequestException,
   ConflictException,
@@ -78,15 +79,44 @@ export class ReadingService {
     if (!['INICIADA', 'EN_CURSO'].includes(s.estado as string))
       throw new ConflictException('Esta lectura ya está cerrada.');
   }
-  private async items(c: PoolConnection, versionId: string) {
+  /** Preguntas de la sesión: las elegidas para el nivel del niño o, si no hay elección guardada, todas. */
+  private async items(c: PoolConnection, session: RowDataPacket) {
+    const sessionId = String(session.id);
     const [items] = await c.query<RowDataPacket[]>(
       `SELECT i.*,a.momento,a.tipo,a.instrucciones,a.oracion_anclaje_id,o.orden AS anclajeOrden
       FROM contenido_item i JOIN contenido_actividad a ON a.id=i.actividad_id
       LEFT JOIN contenido_oracion o ON o.id=a.oracion_anclaje_id WHERE i.version_id=? AND ${STUDENT_ITEM_SQL}
+      AND (NOT EXISTS (SELECT 1 FROM lectura_sesion_item x WHERE x.sesion_id=?)
+        OR EXISTS (SELECT 1 FROM lectura_sesion_item x WHERE x.sesion_id=? AND x.item_id=i.id))
       ORDER BY FIELD(a.momento,'ANTES','DURANTE','DESPUES'),COALESCE(o.orden,0),a.orden,i.orden`,
-      [versionId],
+      [session.version_lectura_id as string, sessionId, sessionId],
     );
     return items;
+  }
+
+  /** Al empezar: en cuentos largos guarda hasta 8 preguntas, priorizando las habilidades más bajas del niño. */
+  private async chooseItems(c: PoolConnection, session: RowDataPacket) {
+    const all = await this.items(c, session);
+    if (all.length <= MAX_ITEMS_PER_SESSION) return;
+    const [rows] = await c.query<RowDataPacket[]>(
+      'SELECT habilidad,valor FROM progreso_maestria_habilidad WHERE estudiante_id=?',
+      [session.estudiante_id as string],
+    );
+    const mastery = Object.fromEntries(rows.map((r) => [String(r.habilidad), Number(r.valor)]));
+    const ids = chooseAdaptiveItems(
+      all.map((i) => ({
+        id: String(i.id),
+        habilidad: String(i.habilidad),
+        momento: String(i.momento),
+        modalidad: String(i.modalidad),
+      })),
+      mastery,
+    );
+    for (const itemId of ids)
+      await c.query('INSERT INTO lectura_sesion_item(sesion_id,item_id) VALUES (?,?)', [
+        String(session.id),
+        itemId,
+      ]);
   }
   private async responses(c: PoolConnection, sessionId: string) {
     const [rows] = await c.query<RowDataPacket[]>(
@@ -103,10 +133,7 @@ export class ReadingService {
     });
   }
   private async touch(c: PoolConnection, s: RowDataPacket) {
-    const next = this.pending(
-      await this.items(c, s.version_lectura_id as string),
-      await this.responses(c, s.id as string),
-    );
+    const next = this.pending(await this.items(c, s), await this.responses(c, s.id as string));
     await c.query(
       'UPDATE lectura_sesion_lectura SET item_actual_id=?,ultima_actividad_en=UTC_TIMESTAMP(6),version=version+1 WHERE id=?',
       [next?.id ?? null, s.id],
@@ -171,6 +198,7 @@ export class ReadingService {
         [id, actor.id, versionId, input.idempotencyKey, existing.length > 0],
       );
       const s = await this.owned(c, actor, id);
+      await this.chooseItems(c, s);
       await this.touch(c, s);
       return this.snapshot(c, s);
     });
@@ -262,7 +290,7 @@ export class ReadingService {
     return this.tx(async (c) => {
       await this.progress.synchronize(c, actor.id);
       const s = await this.owned(c, actor, id);
-      const items = await this.items(c, s.version_lectura_id as string),
+      const items = await this.items(c, s),
         item = items.find((i) => i.id === input.itemId);
       if (!item) throw new NotFoundException('Actividad no encontrada en este cuento.');
       const [options] = await c.query<RowDataPacket[]>(
@@ -429,9 +457,7 @@ export class ReadingService {
         `SELECT i.* FROM lectura_intento_respuesta i JOIN lectura_respuesta r ON r.id=i.respuesta_id WHERE r.sesion_id=? AND r.item_id=? ORDER BY i.numero DESC LIMIT 1`,
         [id, itemId],
       );
-      const item = (await this.items(c, s.version_lectura_id as string)).find(
-        (x) => x.id === itemId,
-      );
+      const item = (await this.items(c, s)).find((x) => x.id === itemId);
       if (!item || !attempts[0] || correct(attempts[0].es_correcta) !== false)
         throw new ConflictException('Intenta responder para recibir una pista.');
       return this.feedback(c, item, attempts[0]);
@@ -443,13 +469,7 @@ export class ReadingService {
       const s = await this.owned(c, actor, id);
       if (s.estado === 'FINALIZADA' && s.reflexion === reflection) return this.snapshot(c, s);
       this.open(s);
-      if (
-        !s.prediccion ||
-        this.pending(
-          await this.items(c, s.version_lectura_id as string),
-          await this.responses(c, id),
-        )
-      )
+      if (!s.prediccion || this.pending(await this.items(c, s), await this.responses(c, id)))
         throw new ConflictException('Completa las actividades antes de terminar.');
       await c.query(
         "UPDATE lectura_sesion_lectura SET reflexion=?,estado='FINALIZADA',finalizada_en=UTC_TIMESTAMP(6),ultima_actividad_en=UTC_TIMESTAMP(6),item_actual_id=NULL WHERE id=?",
@@ -475,7 +495,7 @@ export class ReadingService {
       'SELECT titulo,rango_edad FROM contenido_version_lectura WHERE id=?',
       [s.version_lectura_id],
     );
-    const items = await this.items(c, s.version_lectura_id as string);
+    const items = await this.items(c, s);
     const visibleIds = new Set(items.map((item) => item.id));
     const responses = (await this.responses(c, s.id as string)).filter((response) =>
       visibleIds.has(response.item_id),

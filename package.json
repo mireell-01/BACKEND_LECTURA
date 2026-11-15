@@ -53,6 +53,8 @@
     "demo:seed-cuentos-completos": "node scripts/seed-expo-cuentos-completos.cjs",
     "demo:seed-valores": "node scripts/seed-valores-cuentos.cjs",
     "demo:verify-valores": "node scripts/seed-valores-cuentos.cjs --verify",
+    "demo:aplicar-portadas": "node scripts/aplicar-portadas.cjs",
+    "demo:verify-portadas": "node scripts/aplicar-portadas.cjs --verify",
     "demo:verify-cuentos-completos": "node scripts/seed-expo-cuentos-completos.cjs --verify"
   },
   "dependencies": {
