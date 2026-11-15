@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomInt, randomUUID } from 'node:crypto';
-import { PoolConnection, RowDataPacket } from 'mysql2/promise';
+import { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { DatabaseService } from '../../platform/database/database.service';
 import { Actor, IdentitySecurity, validateBirth, validatePin } from '../iam/public-api';
 import { MysqlProgress, Skill } from '../progreso/public-api';
@@ -127,6 +127,87 @@ export class SchoolService {
     if (requests[0])
       return { estado: String(requests[0].estado), aula: String(requests[0].nombre) };
     return { estado: 'SIN_AULA', aula: null };
+  }
+
+  /** Inicio del niño: tareas vigentes de su docente y el último mensaje de ánimo sin leer. */
+  async myTasks(actor: Actor) {
+    this.studentOnly(actor);
+    const [rows] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT a.id,a.titulo,a.version_lectura_id AS versionId,a.mision_id AS misionId,a.fecha_limite AS fechaLimite,d.estado
+       FROM escuela_asignacion a JOIN escuela_asignacion_destinatario d ON d.asignacion_id=a.id
+       JOIN escuela_matricula m ON m.aula_id=a.aula_id AND m.estudiante_id=d.estudiante_id AND m.estado='ACTIVA'
+       JOIN escuela_aula au ON au.id=a.aula_id AND au.estado='ACTIVA'
+       WHERE d.estudiante_id=? AND a.estado='ACTIVA' AND a.fecha_limite>=UTC_TIMESTAMP(6)
+       ORDER BY d.estado='COMPLETADA', a.fecha_limite LIMIT 10`,
+      [actor.id],
+    );
+    const [messages] = await this.db.pool.query<RowDataPacket[]>(
+      `SELECT id,texto,creado_en AS creadoEn FROM escuela_mensaje_docente
+       WHERE estudiante_id=? AND leido_en IS NULL AND creado_en>=UTC_TIMESTAMP(6)-INTERVAL 14 DAY
+       ORDER BY creado_en DESC LIMIT 1`,
+      [actor.id],
+    );
+    return {
+      tareas: rows.map((r) => ({
+        id: String(r.id),
+        titulo: String(r.titulo),
+        versionId: r.versionId ? String(r.versionId) : null,
+        misionId: r.misionId ? String(r.misionId) : null,
+        fechaLimite: new Date(r.fechaLimite as string).toISOString(),
+        completada: r.estado === 'COMPLETADA',
+      })),
+      mensaje: messages[0]
+        ? {
+            id: String(messages[0].id),
+            texto: String(messages[0].texto),
+            creadoEn: new Date(messages[0].creadoEn as string).toISOString(),
+          }
+        : null,
+    };
+  }
+
+  /** El niño marca el mensaje como leído; solo los suyos. */
+  async readMessage(actor: Actor, id: string) {
+    this.studentOnly(actor);
+    const [result] = await this.db.pool.query<ResultSetHeader>(
+      'UPDATE escuela_mensaje_docente SET leido_en=UTC_TIMESTAMP(6) WHERE id=? AND estudiante_id=? AND leido_en IS NULL',
+      [id, actor.id],
+    );
+    return { leido: result.affectedRows === 1 };
+  }
+
+  /** Mensaje de ánimo de la docente para un niño activo de su aula. */
+  async sendMessage(actor: Actor, classId: string, studentId: string, text: string) {
+    this.teacher(actor);
+    const hasControl = Array.from(text).some((ch) => {
+      const code = ch.codePointAt(0)!;
+      return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+    });
+    if (hasControl)
+      throw new BadRequestException('El mensaje no puede tener caracteres de control.');
+    return this.tx(async (c) => {
+      await this.classroom(c, actor, classId, true);
+      const [rows] = await c.query<RowDataPacket[]>(
+        `SELECT p.alias FROM escuela_matricula m JOIN iam_perfil_estudiante p ON p.id=m.estudiante_id
+         WHERE m.aula_id=? AND m.estudiante_id=? AND m.estado='ACTIVA' AND p.estado='ACTIVO'`,
+        [classId, studentId],
+      );
+      if (!rows.length) throw new NotFoundException('Ese estudiante no está en tu aula.');
+      const [[recent]] = await c.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM escuela_mensaje_docente
+         WHERE docente_id=? AND creado_en>=UTC_TIMESTAMP(6)-INTERVAL 1 DAY`,
+        [actor.id],
+      );
+      if (Number(recent!.n) >= 100)
+        throw new ConflictException('Llegaste al máximo de mensajes de hoy.');
+      const id = randomUUID();
+      await c.query(
+        'INSERT INTO escuela_mensaje_docente(id,aula_id,docente_id,estudiante_id,texto) VALUES (?,?,?,?,?)',
+        [id, classId, actor.id, studentId, text],
+      );
+      await this.audit(c, actor, 'MENSAJE_DOCENTE_ENVIADO', 'escuela_mensaje_docente', id);
+      return { id, alias: String(rows[0]!.alias) };
+    });
   }
 
   /** Con el código que le dio su docente, el estudiante pide unirse; la docente acepta o rechaza. */
@@ -337,6 +418,16 @@ export class SchoolService {
       );
       if (Number(count!.n) >= 45)
         throw new ConflictException('El aula admite hasta 45 estudiantes.');
+      // Como en la matrícula con CSV: dos niños con el mismo alias se confundirían al elegir su nombre para entrar.
+      const [twins] = await c.query<RowDataPacket[]>(
+        `SELECT 1 FROM escuela_matricula m JOIN iam_perfil_estudiante p ON p.id=m.estudiante_id
+         WHERE m.aula_id=? AND m.estado='ACTIVA' AND p.estado='ACTIVO' AND LOWER(p.alias)=LOWER(?) LIMIT 1`,
+        [classId, alias],
+      );
+      if (twins.length)
+        throw new ConflictException(
+          'Ya hay un estudiante con ese alias en el aula. Agrega una inicial, por ejemplo «Luna P.».',
+        );
       await c.query(
         `INSERT INTO iam_perfil_estudiante(id,alias,anio_nacimiento,mes_nacimiento,avatar_codigo,pin_hash,responsable_principal_id,consentimiento_id)
          VALUES (?,?,?,?,?,?,?,?)`,
@@ -373,6 +464,50 @@ export class SchoolService {
       }
     }
     throw new Error('No pudimos generar un PIN seguro.');
+  }
+  /**
+   * Tarjetas de acceso con PIN nuevo para los estudiantes elegidos (como en la versión web).
+   * Solo para niños que matriculó esta docente y que entran con PIN; las tarjetas anteriores dejan de servir.
+   */
+  async accessCards(actor: Actor, classId: string, studentIds: string[]) {
+    this.teacher(actor);
+    return this.tx(async (c) => {
+      await this.classroom(c, actor, classId, true);
+      const [rows] = await c.query<RowDataPacket[]>(
+        `SELECT p.id,p.alias,p.avatar_codigo,p.anio_nacimiento FROM escuela_matricula m
+         JOIN iam_perfil_estudiante p ON p.id=m.estudiante_id
+         WHERE m.aula_id=? AND m.estado='ACTIVA' AND p.estado='ACTIVO' AND p.usuario IS NULL
+         AND p.responsable_principal_id=? AND p.id IN (${studentIds.map(() => '?').join(',')}) FOR UPDATE`,
+        [classId, actor.id, ...studentIds],
+      );
+      if (!rows.length)
+        throw new BadRequestException(
+          'Elige estudiantes que matriculaste tú; quienes tienen su propia cuenta entran con su usuario.',
+        );
+      const used = new Set<string>();
+      const tarjetas: { id: string; alias: string; avatarCodigo: string; pin: string }[] = [];
+      for (const row of rows) {
+        const pin = this.randomPin(Number(row.anio_nacimiento), used);
+        await c.query(
+          'UPDATE iam_perfil_estudiante SET pin_hash=?,intentos_pin=0,bloqueado_hasta=NULL WHERE id=?',
+          [await this.security.hash(pin), row.id],
+        );
+        await this.audit(
+          c,
+          actor,
+          'TARJETA_ACCESO_EMITIDA',
+          'iam_perfil_estudiante',
+          String(row.id),
+        );
+        tarjetas.push({
+          id: String(row.id),
+          alias: String(row.alias),
+          avatarCodigo: String(row.avatar_codigo),
+          pin,
+        });
+      }
+      return { tarjetas, omitidos: studentIds.length - tarjetas.length };
+    });
   }
   async importStudents(actor: Actor, classId: string, csv: string) {
     this.teacher(actor);
@@ -583,9 +718,20 @@ export class SchoolService {
           .map((student) => String(student.id)),
       );
       const profiles = await this.progress.classroomProfiles(c, studentIds);
+      const lastReading = new Map<string, string>();
+      if (studentIds.length) {
+        const [reads] = await c.query<RowDataPacket[]>(
+          `SELECT estudiante_id AS id,MAX(COALESCE(ultima_actividad_en,iniciada_en)) AS ultima FROM lectura_sesion_lectura
+           WHERE estudiante_id IN (${studentIds.map(() => '?').join(',')}) GROUP BY estudiante_id`,
+          studentIds,
+        );
+        for (const r of reads)
+          if (r.ultima) lastReading.set(String(r.id), new Date(r.ultima as string).toISOString());
+      }
       const estudiantes = students.map((student) => ({
         ...student,
         ...profiles.get(String(student.id))!,
+        ultimaLectura: lastReading.get(String(student.id)) ?? null,
       }));
       const [asignaciones] = await c.query<RowDataPacket[]>(
         `SELECT a.id,a.titulo,a.fecha_limite AS fechaLimite,a.estado,COUNT(d.estudiante_id) AS destinatarios,
@@ -593,6 +739,22 @@ export class SchoolService {
          LEFT JOIN escuela_asignacion_destinatario d ON d.asignacion_id=a.id WHERE a.aula_id=? GROUP BY a.id ORDER BY a.creado_en DESC LIMIT 50`,
         [classId],
       );
+      if (asignaciones.length) {
+        const [targets] = await c.query<RowDataPacket[]>(
+          `SELECT d.asignacion_id AS asignacion,p.alias,p.avatar_codigo AS avatarCodigo,d.estado
+           FROM escuela_asignacion_destinatario d JOIN iam_perfil_estudiante p ON p.id=d.estudiante_id
+           WHERE d.asignacion_id IN (${asignaciones.map(() => '?').join(',')}) ORDER BY p.alias`,
+          asignaciones.map((a) => String(a.id)),
+        );
+        for (const a of asignaciones)
+          a.alumnos = targets
+            .filter((t) => t.asignacion === a.id)
+            .map((t) => ({
+              alias: String(t.alias),
+              avatarCodigo: String(t.avatarCodigo),
+              completada: t.estado === 'COMPLETADA',
+            }));
+      }
       const [pending] = await c.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS n FROM lectura_respuesta r JOIN lectura_sesion_lectura s ON s.id=r.sesion_id
          JOIN escuela_matricula m ON m.estudiante_id=s.estudiante_id WHERE m.aula_id=? AND r.estado='PENDIENTE_REVISION'`,

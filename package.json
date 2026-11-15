@@ -51,6 +51,8 @@
     "test:assistant:integration": "node scripts/test-assistant-api.cjs",
     "demo:enable-assistant": "node scripts/enable-expo-assistant.cjs",
     "demo:seed-cuentos-completos": "node scripts/seed-expo-cuentos-completos.cjs",
+    "demo:seed-valores": "node scripts/seed-valores-cuentos.cjs",
+    "demo:verify-valores": "node scripts/seed-valores-cuentos.cjs --verify",
     "demo:verify-cuentos-completos": "node scripts/seed-expo-cuentos-completos.cjs --verify"
   },
   "dependencies": {
