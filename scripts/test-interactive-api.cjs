@@ -37,6 +37,24 @@ async function sourceFingerprint() {
     await c.end();
   }
 }
+/** Respuesta con la forma correcta para la modalidad (no necesariamente acertada), para probar el salto de preguntas. */
+async function contenidoValidoCon(c, item) {
+  if (item.modalidad === 'ESCRITURA') return { texto: 'Intento saltar.' };
+  const [opciones] = await c.query(
+    'SELECT id FROM contenido_opcion_item WHERE item_id=? ORDER BY orden',
+    [item.id],
+  );
+  if (item.modalidad === 'ORDENAMIENTO') return { opcionIds: opciones.map((x) => x.id) };
+  if (item.modalidad === 'EVIDENCIA') {
+    const [[o]] = await c.query(
+      'SELECT o.id FROM contenido_oracion o JOIN contenido_item i ON i.version_id=o.version_id WHERE i.id=? ORDER BY o.orden LIMIT 1',
+      [item.id],
+    );
+    return { oracionIds: [o.id] };
+  }
+  return { opcionIds: [opciones[0].id] };
+}
+
 async function main() {
   await verifyApi();
   const original = await sourceFingerprint(),
@@ -373,13 +391,20 @@ async function main() {
             404,
           );
           const [[future]] = await c.query(
-            "SELECT i.id FROM contenido_item i JOIN contenido_actividad a ON a.id=i.actividad_id WHERE i.version_id=? AND a.momento='DESPUES' AND i.modalidad='ESCRITURA' LIMIT 1",
-            [s.versionId],
+            // Una pregunta posterior de esta sesión (en cuentos largos, de las elegidas para el nivel del niño).
+            `SELECT i.id,i.modalidad FROM contenido_item i JOIN contenido_actividad a ON a.id=i.actividad_id WHERE i.version_id=? AND a.momento='DESPUES'
+             AND (NOT EXISTS (SELECT 1 FROM lectura_sesion_item x WHERE x.sesion_id=?) OR EXISTS (SELECT 1 FROM lectura_sesion_item x WHERE x.sesion_id=? AND x.item_id=i.id))
+             ORDER BY i.modalidad='ESCRITURA' DESC LIMIT 1`,
+            [s.versionId, s.id, s.id],
           );
           await req(
             'POST',
             '/sesiones-lectura/' + s.id + '/respuestas',
-            { itemId: future.id, idempotencyKey: uuid(), contenido: { texto: 'Intento saltar.' } },
+            {
+              itemId: future.id,
+              idempotencyKey: uuid(),
+              contenido: await contenidoValidoCon(c, future),
+            },
             409,
           );
           const wrong = { opcionIds: [a.opciones.find((x) => !k.correctas.includes(x.id)).id] };
@@ -420,8 +445,10 @@ async function main() {
         assert.equal(restored.avance.respondidas, s.avance.respondidas);
       }
       const [[expectedActivities]] = await c.query(
-        "SELECT COUNT(*) AS total,SUM(modalidad<>'ESCRITURA') AS valorables FROM contenido_item WHERE version_id=?",
-        [s.versionId],
+        // En cuentos largos la sesión trae como máximo 8 preguntas, elegidas según el nivel del niño.
+        `SELECT COUNT(*) AS total,SUM(modalidad<>'ESCRITURA') AS valorables FROM contenido_item i WHERE version_id=?
+         AND (NOT EXISTS (SELECT 1 FROM lectura_sesion_item x WHERE x.sesion_id=?) OR EXISTS (SELECT 1 FROM lectura_sesion_item x WHERE x.sesion_id=? AND x.item_id=i.id))`,
+        [s.versionId, s.id, s.id],
       );
       assert.equal(count, Number(expectedActivities.total));
       assert.equal(s.avance.respondidas, Number(expectedActivities.total));
