@@ -525,6 +525,21 @@ export class ReadingService {
         if (attempts[0]) last = await this.feedback(c, next, attempts[0]);
       }
     }
+    // Mensaje formativo del cuento: el valor se muestra siempre; la moraleja y la pregunta, al terminar.
+    const [values] = await c.query<RowDataPacket[]>(
+      `SELECT vl.valor,vl.emoji,vl.moraleja,vl.pregunta FROM contenido_valor_lectura vl
+       JOIN contenido_version_lectura v ON v.lectura_id=vl.lectura_id WHERE v.id=?`,
+      [s.version_lectura_id],
+    );
+    const finished = s.estado === 'FINALIZADA';
+    const valor = values[0]
+      ? {
+          nombre: String(values[0].valor),
+          emoji: String(values[0].emoji),
+          moraleja: finished ? String(values[0].moraleja) : null,
+          pregunta: finished ? String(values[0].pregunta) : null,
+        }
+      : null;
     const visible =
       !s.prediccion || next?.momento === 'ANTES'
         ? []
@@ -541,6 +556,7 @@ export class ReadingService {
       reflexion: s.reflexion,
       oraciones: visible,
       imagenes: images,
+      valor,
       actividadActual: current,
       ultimoResultado: last,
       avance: {

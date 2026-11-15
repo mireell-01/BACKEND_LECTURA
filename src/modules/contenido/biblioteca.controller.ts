@@ -39,6 +39,7 @@ const isReviewer = (actor: Actor) =>
 export class BibliotecaController {
   constructor(private readonly db: DatabaseService) {}
   private metadataCapability?: Promise<boolean>;
+  private valuesCapability?: Promise<boolean>;
 
   private supportsCatalogMigration(): Promise<boolean> {
     this.metadataCapability ??= this.db.pool
@@ -48,6 +49,17 @@ export class BibliotecaController {
       )
       .then(([rows]) => Number(rows[0]?.total) === 2);
     return this.metadataCapability;
+  }
+
+  /** Si existe la tabla de valores (migración 011), el catálogo muestra el valor de cada cuento. */
+  private supportsValues(): Promise<boolean> {
+    this.valuesCapability ??= this.db.pool
+      .query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS total FROM information_schema.tables
+         WHERE table_schema=DATABASE() AND table_name='contenido_valor_lectura'`,
+      )
+      .then(([rows]) => Number(rows[0]?.total) === 1);
+    return this.valuesCapability;
   }
 
   @Get()
@@ -101,8 +113,12 @@ export class BibliotecaController {
     const hasMetadata = await this.supportsCatalogMigration();
     const authorColumn = hasMetadata ? 'v.autor_credito' : "'Equipo LectoAventura'";
     const coverFilter = hasMetadata ? " AND r.uso='PORTADA'" : '';
+    const values = (await this.supportsValues())
+      ? `(SELECT vl.valor FROM contenido_valor_lectura vl WHERE vl.lectura_id=v.lectura_id) AS valor,
+       (SELECT vl.emoji FROM contenido_valor_lectura vl WHERE vl.lectura_id=v.lectura_id) AS valorEmoji,`
+      : 'NULL AS valor,NULL AS valorEmoji,';
     const [rows] = await this.db.pool.query<RowDataPacket[]>(
-      `SELECT v.id AS versionId,v.lectura_id AS id,v.titulo,${authorColumn} AS autor,v.rango_edad AS rangoEdad,v.dificultad,v.tematica,v.tipo_texto AS tipoTexto,
+      `SELECT v.id AS versionId,v.lectura_id AS id,v.titulo,${authorColumn} AS autor,v.rango_edad AS rangoEdad,v.dificultad,v.tematica,v.tipo_texto AS tipoTexto,${values}
        (SELECT r.uri FROM contenido_recurso r WHERE r.version_id=v.id AND r.tipo='IMAGEN'${coverFilter} ORDER BY r.id LIMIT 1) AS portada
        FROM contenido_version_lectura v WHERE ${where.join(' AND ')} ORDER BY v.id LIMIT 101`,
       params,

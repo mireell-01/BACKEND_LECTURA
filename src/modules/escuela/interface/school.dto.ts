@@ -37,6 +37,15 @@ export class SchoolStudentDto {
 export class ImportStudentsCsvDto {
   @IsString() @Length(1, 100000) csv!: string;
 }
+/** Estudiantes elegidos para recibir una tarjeta con PIN nuevo. */
+export class AccessCardsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(45)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  estudianteIds!: string[];
+}
 export class AssignReadingDto {
   @IsUUID() id!: string;
   @IsOptional() @IsUUID() versionId?: string;
@@ -49,6 +58,13 @@ export class AssignReadingDto {
   @ArrayUnique()
   @IsUUID(undefined, { each: true })
   estudianteIds!: string[];
+}
+/** Mensaje corto de ánimo de la docente para un estudiante. */
+export class TeacherMessageDto {
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @Length(2, 140)
+  texto!: string;
 }
 export class ReviewAnswerDto {
   @IsInt() @Min(1) @Max(3) nivel!: number;

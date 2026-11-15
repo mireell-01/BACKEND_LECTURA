@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@n
 import { Actor, CurrentActor, IamAuthGuard } from '../../iam/public-api';
 import { SchoolService } from '../school.service';
 import {
+  AccessCardsDto,
   AssignReadingDto,
   CreateClassDto,
   ImportStudentsCsvDto,
@@ -9,6 +10,7 @@ import {
   JoinDecisionDto,
   ReviewAnswerDto,
   SchoolStudentDto,
+  TeacherMessageDto,
 } from './school.dto';
 
 @Controller()
@@ -17,6 +19,23 @@ export class SchoolController {
   constructor(private readonly service: SchoolService) {}
   @Get('yo/aula') myClassroom(@CurrentActor() a: Actor) {
     return this.service.myClassroom(a);
+  }
+  @Get('yo/tareas') myTasks(@CurrentActor() a: Actor) {
+    return this.service.myTasks(a);
+  }
+  @Post('yo/mensajes/:id/leido') readMessage(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.readMessage(a, id);
+  }
+  @Post('aulas/:id/estudiantes/:estudianteId/mensajes') sendMessage(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('estudianteId', ParseUUIDPipe) studentId: string,
+    @Body() b: TeacherMessageDto,
+  ) {
+    return this.service.sendMessage(a, id, studentId, b.texto);
   }
   @Post('yo/aula/solicitud') requestJoin(@CurrentActor() a: Actor, @Body() b: JoinClassDto) {
     return this.service.requestJoin(a, b.codigoAula);
@@ -78,6 +97,13 @@ export class SchoolController {
     @Body() b: ImportStudentsCsvDto,
   ) {
     return this.service.importStudents(a, id, b.csv);
+  }
+  @Post('aulas/:id/tarjetas-acceso') accessCards(
+    @CurrentActor() a: Actor,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: AccessCardsDto,
+  ) {
+    return this.service.accessCards(a, id, b.estudianteIds);
   }
   @Post('aulas/:id/asignaciones') assign(
     @CurrentActor() a: Actor,
