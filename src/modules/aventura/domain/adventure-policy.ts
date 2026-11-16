@@ -15,3 +15,11 @@ export function worldRequirementsMet(
     completedMissions >= minimumMissions
   );
 }
+
+/**
+ * Un mundo se completa cuando el niño termina todas sus misiones (cuentos): es una regla que el niño entiende.
+ * Recién entonces se abre el siguiente mundo.
+ */
+export function worldComplete(completedMissions: number, totalMissions: number): boolean {
+  return totalMissions > 0 && completedMissions >= totalMissions;
+}
