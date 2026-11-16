@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { DatabaseService } from '../../platform/database/database.service';
 import { Actor } from '../iam/domain/entities/identity';
-import { initialWorld, worldRequirementsMet } from './domain/adventure-policy';
+import { worldComplete } from './domain/adventure-policy';
 
 interface WorldRow extends RowDataPacket {
   id: string;
@@ -74,66 +74,20 @@ export class AventuraService {
        COALESCE((SELECT CAST(valor AS UNSIGNED) FROM gamificacion_parametro WHERE codigo='MIN_MISIONES_MUNDO'),3) AS minimoMisiones
        FROM aventura_mundo m ORDER BY m.orden`,
     );
-    const [masteries] = await c.query<RowDataPacket[]>(
-      'SELECT habilidad,valor FROM progreso_maestria_habilidad WHERE estudiante_id=?',
-      [studentId],
-    );
-    const mastery = new Map(masteries.map((row) => [String(row.habilidad), Number(row.valor)]));
-    const masteryValues = Object.fromEntries(mastery);
-    const [existing] = await c.query<RowDataPacket[]>(
-      `SELECT MIN(CASE WHEN p.estado='DISPONIBLE' THEN m.orden END) AS disponible,
-       MAX(CASE WHEN p.estado='COMPLETADO' THEN m.orden END) AS ultimoCompletado,
-       COUNT(p.mundo_id) AS existentes
-       FROM aventura_mundo m LEFT JOIN aventura_progreso_mundo p
-        ON p.mundo_id=m.id AND p.estudiante_id=?`,
-      [studentId],
-    );
-    let startOrder: number;
-    if (Number(existing[0]!.existentes) > 0) {
-      startOrder =
-        existing[0]!.disponible != null
-          ? Number(existing[0]!.disponible)
-          : Number(existing[0]!.ultimoCompletado ?? 0) + 1;
-    } else {
-      const threshold = Number(worlds.find((world) => Number(world.orden) === 1)?.umbral ?? 65);
-      startOrder = initialWorld(masteryValues, threshold);
-    }
-    const [existingStates] = await c.query<RowDataPacket[]>(
-      `SELECT m.orden,p.estado FROM aventura_mundo m JOIN aventura_progreso_mundo p
-       ON p.mundo_id=m.id WHERE p.estudiante_id=?`,
-      [studentId],
-    );
-    const completedBefore = new Set(
-      existingStates.filter((row) => row.estado === 'COMPLETADO').map((row) => Number(row.orden)),
-    );
-    const diagnosticPlacement = existingStates.length === 0 && startOrder > 1;
-    let previousComplete: boolean = false;
+    // Los mundos se abren en orden: todos empiezan en el Mundo 1 y el siguiente se abre al terminar
+    // todas las misiones del anterior. La prueba inicial adapta los cuentos y las preguntas, no salta mundos.
+    let previousComplete: boolean = true;
     for (const world of worlds) {
-      const [focus] = await c.query<RowDataPacket[]>(
-        'SELECT habilidad FROM aventura_mundo_habilidad WHERE mundo_id=? ORDER BY habilidad',
-        [world.id],
-      );
       const [counts] = await c.query<RowDataPacket[]>(
         `SELECT COUNT(*) AS total,SUM(pm.estado='COMPLETADA') AS completadas
          FROM aventura_mision mi LEFT JOIN aventura_progreso_mision pm
           ON pm.mision_id=mi.id AND pm.estudiante_id=? WHERE mi.mundo_id=?`,
         [studentId, world.id],
       );
-      const inPath: boolean = Number(world.orden) === startOrder || previousComplete;
-      const requirementsMet = worldRequirementsMet(
-        focus.map((item) => String(item.habilidad)),
-        masteryValues,
-        Number(counts[0]!.completadas ?? 0),
-        Number(world.umbral),
-        Number(world.minimoMisiones),
-      );
+      const inPath: boolean = previousComplete;
       const completed: boolean =
-        completedBefore.has(Number(world.orden)) ||
-        (diagnosticPlacement && Number(world.orden) < startOrder) ||
-        (inPath && requirementsMet);
-      if (requirementsMet && (inPath || completedBefore.has(Number(world.orden)))) {
-        await this.awardCompletedWorldBadge(c, studentId, String(world.codigo));
-      }
+        inPath && worldComplete(Number(counts[0]!.completadas ?? 0), Number(counts[0]!.total ?? 0));
+      if (completed) await this.awardCompletedWorldBadge(c, studentId, String(world.codigo));
       const state = completed ? 'COMPLETADO' : inPath ? 'DISPONIBLE' : 'BLOQUEADO';
       await c.query(
         `INSERT INTO aventura_progreso_mundo(estudiante_id,mundo_id,estado,desbloqueado_en,completado_en)

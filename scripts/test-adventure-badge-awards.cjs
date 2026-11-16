@@ -125,7 +125,18 @@ async function main() {
     );
     assert.equal(Number(awards.total), 0, 'La ubicación inicial no debe otorgar la insignia.');
 
-    const sessions = new Set(readings.map((reading) => String(reading.versionId)));
+    // Un mundo se completa al terminar todas sus misiones: se leen todos los cuentos de sus misiones.
+    const [worldStories] = await c.execute(
+      `SELECT DISTINCT v.id AS versionId FROM aventura_mision mi
+       JOIN aventura_mision_lectura ml ON ml.mision_id=mi.id
+       JOIN contenido_version_lectura v ON v.lectura_id=ml.lectura_id AND v.estado='PUBLICADO'
+       WHERE mi.mundo_id=?`,
+      [world.id],
+    );
+    const sessions = new Set([
+      ...readings.map((reading) => String(reading.versionId)),
+      ...worldStories.map((story) => String(story.versionId)),
+    ]);
     for (const versionId of sessions)
       await c.execute(
         `INSERT INTO lectura_sesion_lectura
@@ -141,7 +152,7 @@ async function main() {
        WHERE o.estudiante_id=? AND i.codigo='MUNDO_EXPLORADOR'`,
       [student.id],
     );
-    assert.equal(Number(awards.total), 1, 'Tres misiones y la maestría requerida deben otorgarla.');
+    assert.equal(Number(awards.total), 1, 'Terminar todas las misiones del mundo debe otorgarla.');
 
     await adventure.synchronize(c, student.id);
     [[awards]] = await c.execute(
@@ -152,7 +163,7 @@ async function main() {
     );
     assert.equal(Number(awards.total), 1, 'La sincronización repetida no debe duplicarla.');
     console.log(
-      'PASS: insignia de mundo no se otorga por ubicación diagnóstica; se otorga al cumplir los criterios y permanece idempotente.',
+      'PASS: insignia de mundo: no por el diagnóstico; sí al terminar todas sus misiones, sin duplicarse.',
     );
   } finally {
     if (transaction) await c.rollback();
